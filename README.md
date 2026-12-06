@@ -2,6 +2,14 @@
 
 An AI system for conducting structured neuropsychiatric assessments through adaptive conversational interviews. This research platform implements graph-based workflow orchestration, LLM-powered clinical reasoning, and automated response classification to support scalable psychiatric evaluation research.
 
+## Publication and research use
+
+Kamaleddin et al. (2026), *A multi-agent large language model framework for structured clinical interviewing and psychiatric screening: a proof-of-concept*, **Translational Psychiatry**, 16, 589. [Published article](https://doi.org/10.1038/s41398-026-04335-5).
+
+The published evaluation is a technical proof of concept, primarily using simulated interviews. Screening concordance does not establish clinical diagnostic validity, patient benefit, or readiness for autonomous triage or crisis-risk decisions. Use fictional inputs for demonstrations; any future clinical use requires qualified human oversight and prospective validation. Automated redaction can miss identifiers, and text, audio, and session records may reach external model, voice, and storage services. Do not enter identifiable patient information into this prototype.
+
+When citing results, cite the article above. When reusing code, also record the repository URL and exact Git commit. [Research website](https://kamaleddinlab.github.io/) · [Mohammad Amin Kamaleddin's ORCID](https://orcid.org/0000-0002-1856-503X).
+
 ---
 
 ## Overview
@@ -133,10 +141,10 @@ PORT=8000
 ```bash
 # Clone repository
 git clone https://github.com/amin-kamaleddin/Multi-Agent-LLM-for-Clinical-Interview.git
-cd structured-clinical-interview-agent
+cd Multi-Agent-LLM-for-Clinical-Interview
 
 # Install Python dependencies
-pip install -r backend/requirements.txt
+python -m pip install -r requirements.txt -r backend/requirements.txt
 
 # Install frontend dependencies
 cd frontend && npm install && cd ..
@@ -177,10 +185,10 @@ The Dockerfile implements multi-stage builds: Node.js stage for frontend compila
 
 ```bash
 # Interactive interview
-python run_interview.py
+PYTHONPATH=backend/agent_core python run_interview.py
 
 # Patient simulation mode for testing
-python run_interview.py --patient_agent true
+PYTHONPATH=backend/agent_core python run_interview.py --patient_agent true
 ```
 
 ---
@@ -353,7 +361,7 @@ The FastAPI backend exposes RESTful endpoints:
 - `GET /sessions/{session_id}`: Retrieve session state
 - `POST /sessions/{session_id}/advance`: Submit response and advance interview
 - `GET /sessions/{session_id}/report`: Download diagnostic report
-- `POST /api/voice/synthesize`: Text-to-speech conversion
+- `POST /api/voice/tts`: Text-to-speech conversion
 - `POST /api/voice/transcribe`: Speech-to-text conversion
 
 Full API documentation available at `/docs` (Swagger UI) when server is running.
