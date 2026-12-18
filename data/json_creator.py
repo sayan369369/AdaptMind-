@@ -5,7 +5,7 @@ Reads depression_conversations.csv and produces patients_with_system_prompts_mod
 is a structured JSON object describing one conversation.
 
 Run:
-  python generate_mde_profiles.py --in depression_conversations.csv --out patients_with_system_prompts_module_A_pennshen.json --model gpt-4o-mini
+  python generate_mde_profiles.py --in depression_conversations.csv --out patients_with_system_prompts_module_A_pennshen.json
 """
 
 import os
@@ -18,11 +18,10 @@ import pandas as pd
 from dotenv import load_dotenv
 from tqdm import tqdm
 
-# Pydantic v1 used by LangChain
-from langchain_core.pydantic_v1 import BaseModel, Field
+from pydantic import BaseModel, Field
 
-from langchain_openai import ChatOpenAI
-from langchain.prompts import ChatPromptTemplate
+from backend.llm.factory import get_llm, AgentLLM
+from langchain_core.prompts import ChatPromptTemplate
 
 
 def load_env_from_parent():
@@ -88,18 +87,10 @@ class MDEProfile(BaseModel):
         description="LLM summarizes the conversation as a role prompt"
     )
 
-    class Config:
-        allow_population_by_field_name = True
-        # Ensure aliases are used when exporting
-        fields = {
-            "tier_of_symptom_disclosure": {"alias": "Tier of Symptom Disclosure"},
-            "Expected_Symptom_Direction": {"alias": "Expected Symptom Direction"},
-            "emotion_tone_tier": {"alias": "Emotion/Tone Tier"},
-            "system_prompt": {"alias": "System Prompt"},
-        }
+    model_config = {"validate_by_name": True}
 
 
-def build_chain(model_name: str = "gpt-4o-mini", temperature: float = 0.0):
+def build_chain():
     """Create a structured output chain for MDEProfile."""
     system = (
         "You are a clinical annotator. Read a conversation text and produce a structured profile.\n"
@@ -121,7 +112,7 @@ def build_chain(model_name: str = "gpt-4o-mini", temperature: float = 0.0):
     )
     prompt = ChatPromptTemplate.from_messages([("system", system), ("user", user)])
 
-    llm = ChatOpenAI(model=model_name, temperature=temperature)
+    llm = get_llm("patient")
     chain = prompt | llm.with_structured_output(MDEProfile)
     return chain
 
@@ -130,14 +121,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--in", dest="inp", default="depression_conversations.csv")
     parser.add_argument("--out", dest="out", default="patients_with_system_prompts_module_A_pennshen.json")
-    parser.add_argument("--model", dest="model", default="gpt-4o-mini")
     parser.add_argument("--rate", dest="rate", type=float, default=0.2,
                         help="Seconds to sleep between requests")
     args = parser.parse_args()
 
     load_env_from_parent()
-    if not os.getenv("OPENAI_API_KEY"):
-        raise RuntimeError("OPENAI_API_KEY not set. Put it in your .env or export it.")
 
     df = pd.read_csv(args.inp)
 
@@ -152,7 +140,7 @@ def main():
     df = df[mask].copy()
 
     # Build chain
-    chain = build_chain(model_name=args.model, temperature=0.0)
+    chain = build_chain()
 
     outputs: List[dict] = []
     print(f"Generating profiles for {len(df)} conversations...")
@@ -177,7 +165,7 @@ def main():
         structured.Expected_Symptom_Direction = "Positive Symptom Presentation"
 
         # Dump with aliases to match exact keys
-        outputs.append(structured.dict(by_alias=True))
+        outputs.append(structured.model_dump(by_alias=True))
 
         time.sleep(args.rate)
 

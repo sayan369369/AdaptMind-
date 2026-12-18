@@ -1,7 +1,135 @@
 @import "tailwindcss";
 
-/* Apply Arial globally */
-html, body, #root {
-  font-family: Arial, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", sans-serif;
+/* Keep the same component roles in both themes, including safety and privacy notices. */
+@theme {
+  --color-canvas: #f4f7fa;
+  --color-panel: #ffffff;
+  --color-field: #ffffff;
+  --color-subtle: #f4f8fa;
+  --color-raised: #e9eff5;
+  --color-track: #d6e1e9;
+  --color-line: #d6e0e9;
+  --color-edge: #8394a6;
+  --color-ink: #122337;
+  --color-body: #283f56;
+  --color-muted: #50647a;
+  --color-primary: #087765;
+  --color-primary-hover: #076151;
+  --color-on-primary: #ffffff;
+  --color-focus: #007864;
+  --color-secondary: #253b53;
+  --color-secondary-hover: #354f6b;
+  --color-success: #066453;
+  --color-success-soft: #e2f7ef;
+  --color-success-line: #8ad6be;
+  --color-warning: #854409;
+  --color-warning-soft: #fff5df;
+  --color-warning-line: #e7be69;
+  --color-danger: #ad203b;
+  --color-danger-soft: #fff0f2;
+  --color-danger-line: #efa2af;
+  --color-info: #125b89;
+  --color-info-soft: #e7f4ff;
+  --color-info-line: #9acdea;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-canvas: #0b121d;
+  --color-panel: #131f2e;
+  --color-field: #0e1826;
+  --color-subtle: #19293b;
+  --color-raised: #223449;
+  --color-track: #344961;
+  --color-line: #314359;
+  --color-edge: #607992;
+  --color-ink: #f3f7fd;
+  --color-body: #dae5f1;
+  --color-muted: #abbdd2;
+  --color-primary: #52ddbc;
+  --color-primary-hover: #80ebce;
+  --color-on-primary: #062e29;
+  --color-focus: #66e6c7;
+  --color-secondary: #374f6c;
+  --color-secondary-hover: #466280;
+  --color-success: #77e8c9;
+  --color-success-soft: #103834;
+  --color-success-line: #287165;
+  --color-warning: #ffd18a;
+  --color-warning-soft: #382c1e;
+  --color-warning-line: #93662f;
+  --color-danger: #ffacb6;
+  --color-danger-soft: #3b202e;
+  --color-danger-line: #975068;
+  --color-info: #9fd8ff;
+  --color-info-soft: #122f46;
+  --color-info-line: #3c7098;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+    background: var(--color-canvas);
+    color: var(--color-body);
+    font-family: "Segoe UI", system-ui, sans-serif;
+    accent-color: var(--color-focus);
+  }
+
+  * { border-color: var(--color-line); }
+  button:enabled { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  button.border { border-color: var(--color-edge); }
+  :is(input:not([type="checkbox"]), textarea, select, option) {
+    background-color: var(--color-field);
+    border-color: var(--color-edge);
+    color: var(--color-ink);
+  }
+  ::placeholder { color: var(--color-muted); opacity: 1; }
+  ::selection { background: var(--color-primary); color: var(--color-on-primary); }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.login-page {
+  background: radial-gradient(ellipse at 50% 20%, color-mix(in srgb, var(--color-primary) 9%, transparent), transparent 65%);
+}
+
+.theme-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--color-line);
+  border-radius: 999px;
+  background: var(--color-panel);
+}
+.theme-switch button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  padding-inline: 13px;
+  border-radius: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-muted);
+}
+.theme-switch button:hover { background: var(--color-raised); }
+.theme-switch button[aria-pressed="true"] {
+  color: var(--color-on-primary);
+  background: var(--color-primary);
+}
+.theme-switch svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media (forced-colors: active) {
+  .theme-switch button[aria-pressed="true"] { border: 2px solid ButtonText; }
 }

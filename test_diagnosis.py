@@ -2,8 +2,8 @@ import json, os
 from typing import Dict, Literal, Optional
 from pydantic import BaseModel, ValidationError, RootModel
 from langchain_core.messages import SystemMessage, HumanMessage
-from langchain_openai import ChatOpenAI
-from interview_agent.cli import _load_key
+from backend.llm.factory import get_llm, AgentLLM
+from backend.agent_core.interview_agent.cli import _load_key
 
 DIAGNOSER_SYSTEM_PROMPT="""
 You are a psychiatric diagnostic evaluator.
@@ -128,7 +128,7 @@ def evaluate_diagnosis_from_log(conversation_log, criteria_rules, module_name, v
 
     summary = "\n".join(f"{qid}: {ans}" for qid, ans in sorted(patient_responses.items()))
 
-    llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.1)
+    llm = get_llm("diagnoser").with_structured_output(CriteriaGroupResult)
     result = {}
 
     for group_name, rule_list in criteria_groups.items():
@@ -158,27 +158,7 @@ def evaluate_diagnosis_from_log(conversation_log, criteria_rules, module_name, v
                 module_id=module_key
             )
 
-        response = llm.invoke([HumanMessage(content=prompt)])
-        content = response.content.strip()
-
-        # remove Markdown code block formatting
-        if content.startswith("```json"):
-            content = content.removeprefix("```json").removesuffix("```").strip()
-
-        print(f"LLM JSON output for group '{group_name}':\n{content}\n{'-'*40}")
-
-        try:
-            data = json.loads(content)
-            group_result = CriteriaGroupResult.model_validate(data)
-        except (json.JSONDecodeError, ValidationError) as e:
-            # Ensure the errors directory exists
-            os.makedirs("errors", exist_ok=True)
-            
-            # Save the raw LLM output
-            error_path = f"errors/group_{group_name}_raw.txt"
-            with open(error_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            raise ValueError(f"Failed to parse LLM JSON output for group '{group_name}': {e}\nRaw output:\n{content}")
+        group_result = llm.invoke([HumanMessage(content=prompt)])
 
         result[group_name] = group_result.model_dump()
 

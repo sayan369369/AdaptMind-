@@ -10,7 +10,7 @@ Run from repo root:
 
 Outputs:
     baselines/module_{LETTER}/diagnosis_{id}.json   (per-patient, for auditing)
-    baselines/module_{LETTER}/predictions_single_llm_gpt-4o-mini.csv
+    baselines/module_{LETTER}/predictions_single_llm.csv
 """
 
 import argparse
@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm, AgentLLM
 from pydantic import BaseModel, ValidationError
 from dotenv import load_dotenv
 
@@ -31,8 +31,6 @@ from dotenv import load_dotenv
 # Constants
 # ---------------------------------------------------------------------------
 
-MODEL = "gpt-4o-mini"
-TEMPERATURE = 0.1
 MAX_RETRIES = 3
 RETRY_DELAY = 5  # seconds between retries on failure
 
@@ -246,26 +244,13 @@ def format_transcript(csv_path: str, include_qids: bool = False) -> str:
 # LLM caller
 # ---------------------------------------------------------------------------
 
-def call_llm(llm: ChatOpenAI, system_prompt: str, transcript: str) -> dict:
+def call_llm(llm: AgentLLM, system_prompt: str, transcript: str) -> dict:
     """Call the LLM and return parsed JSON dict. Retries on failure."""
     messages = [
         SystemMessage(content=system_prompt),
         HumanMessage(content=f"--- INTERVIEW TRANSCRIPT ---\n\n{transcript}"),
     ]
-    for attempt in range(1, MAX_RETRIES + 1):
-        try:
-            response = llm.invoke(messages)
-            text = response.content.strip()
-            # Strip markdown code fences if present
-            text = re.sub(r"^```(?:json)?\s*", "", text)
-            text = re.sub(r"\s*```$", "", text)
-            return json.loads(text)
-        except (json.JSONDecodeError, Exception) as e:
-            if attempt < MAX_RETRIES:
-                print(f"    [retry {attempt}/{MAX_RETRIES}] Error: {e}")
-                time.sleep(RETRY_DELAY)
-            else:
-                raise RuntimeError(f"LLM call failed after {MAX_RETRIES} attempts: {e}") from e
+    return llm.with_structured_output(DiagnosisOutput).invoke(messages).model_dump(exclude_none=True)
 
 # ---------------------------------------------------------------------------
 # Main
@@ -283,8 +268,11 @@ def main():
     module_json_path = f"./modules/module_{letter.lower()}.json"
     patients_json_path = f"./backend/agent_core/interview_agent/prompts/patients_with_system_prompts_module_{letter}.json"
     transcripts_dir = f"./patient_agent_results/patients_with_system_prompts_module_{letter}"
+    from backend.llm.config import mock_enabled
     output_dir = f"./baselines/module_{letter}"
-    output_csv_path = f"{output_dir}/predictions_single_llm_gpt-4o-mini.csv"
+    if mock_enabled():
+        output_dir = f"reports/mock/baselines/module_{letter}"
+    output_csv_path = f"{output_dir}/predictions_single_llm.csv"
 
     # Validate paths
     for p, label in [(module_json_path, "module JSON"), (patients_json_path, "patients JSON"), (transcripts_dir, "transcripts dir")]:
@@ -328,11 +316,9 @@ def main():
 
     # Load API key from .env
     load_dotenv()
-    if "OPENAI_API_KEY" not in os.environ:
-        raise RuntimeError("OPENAI_API_KEY not set — add it to .env or export it")
 
     # Set up LLM
-    llm = ChatOpenAI(model=MODEL, temperature=TEMPERATURE)
+    llm = get_llm("diagnoser")
 
     # Output directory
     Path(output_dir).mkdir(parents=True, exist_ok=True)
@@ -358,18 +344,13 @@ def main():
 
             # Extract prediction
             group = result.get(diag_key, {})
-            # Fallback: C outputs 'current', D/P sometimes output 'positive'
-            if not group:
-                for alt in ("current", "positive", "lifetime"):
-                    if alt != diag_key and result.get(alt):
-                        group = result[alt]
-                        break
-            prediction_bool = group.get("diagnosis", None)
+            prediction_bool = group.get("diagnosis")
+            if not isinstance(prediction_bool, bool):
+                raise ValueError(f"Missing required diagnosis group {diag_key}")
             prediction = "true" if prediction_bool is True else "false"
             print(f"label={label}, pred={prediction}")
         except Exception as e:
-            print(f"ERROR: {e}")
-            prediction = "false"  # conservative fallback on error
+            raise RuntimeError(f"Cannot score case {pid}") from e
 
         rows.append({"id": pid, "label": label, "prediction": prediction})
 

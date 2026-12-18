@@ -1,12 +1,12 @@
 import pandas as pd
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm, AgentLLM
 from langchain_core.messages import HumanMessage
-from interview_agent.models import (
+from backend.agent_core.interview_agent.models import (
     ClassificationResult,
 )
 from typing import Any, Dict
 
-from interview_agent.cli import _load_key
+from backend.agent_core.interview_agent.cli import _load_key
 
 evaluator_SYSTEM_PROMPT = """
 You are a clinical psychological assessment agent. Analyze the patient's response and provide guidance to the questioner.
@@ -44,7 +44,7 @@ Question: {last_question}
 Patient Response: {patient_last_answer}
 """
 
-evaluator_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.1)
+evaluator_llm = get_llm("evaluator")
 structured_llm = evaluator_llm.with_structured_output(ClassificationResult)
 
 def evaluator(question, answer):
@@ -79,19 +79,29 @@ def evaluator(question, answer):
     # TODO search for best practices of adding pydantic class to 'Messages'
     return label
 
-# Step 1: Read CSV
-df = pd.read_csv("./interview_agent/prompts/evaluator_dataset_edge_cases_v2.csv")
+def main():
+    import argparse
+    from pathlib import Path
+    from backend.llm.config import mock_enabled
 
-_load_key()
+    parser = argparse.ArgumentParser(description="Evaluate response classifications on a labelled synthetic CSV")
+    parser.add_argument("--input", type=Path, default=Path("backend/agent_core/interview_agent/prompts/evaluator_dataset_edge_cases_v2.csv"))
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if not args.input.is_file():
+        parser.error("Supply --input with an existing CSV containing question, answer and label columns")
+    _load_key()
+    df = pd.read_csv(args.input)
+    df["prediction"] = df.apply(lambda row: evaluator(row["question"], row["answer"]), axis=1)
+    if mock_enabled():
+        print("Offline software check only. Accuracy is not evaluated.")
+    else:
+        print(f"Accuracy: {(df['prediction'] == df['label']).mean():.4f}")
+    directory = Path("reports/mock" if mock_enabled() else "reports")
+    output = args.output or directory / "evaluator_dataset_edge_cases_predictions_v2.csv"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    df.to_csv(output, index=False)
 
-# Step 2: Apply evaluator to each row
-df["prediction"] = df.apply(lambda row: evaluator(row["question"], row["answer"]), axis=1)
 
-accuracy = (df["prediction"] == df["label"]).mean()
-
-print(f"Accuracy: {accuracy:.4f}")
-
-# Step 3: Save new dataframe with labels
-df.to_csv("./interview_agent/prompts/evaluator_dataset_edge_cases_predictions_v2.csv", index=False)
-
-print("Done! New file saved with labels.")
+if __name__ == "__main__":
+    main()

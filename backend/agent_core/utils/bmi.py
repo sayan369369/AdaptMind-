@@ -1,4 +1,4 @@
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm
 from pydantic import BaseModel
 
 from backend.agent_core.interview_agent.models import InterviewState
@@ -11,7 +11,7 @@ class BmiResult(BaseModel):
 
 
 def is_bmi_below_normal(state: InterviewState) -> bool:
-    _diagnosis_llm = ChatOpenAI(model="gpt-5-mini").with_structured_output(BmiResult)
+    _diagnosis_llm = get_llm("navigator").with_structured_output(BmiResult)
     pairs = extract_question_answer_pair_with_classification(state.conversation_log, max_pairs=2)
     prompt = f"""
     calculate the BMI based on the following question and answer pairs, and determine if the BMI is below normal:
@@ -19,5 +19,4 @@ def is_bmi_below_normal(state: InterviewState) -> bool:
     Answer with a JSON object with a boolean field "below_normal" and reasoning.
     """
     result = _diagnosis_llm.invoke(prompt)
-    print(result)
     return result.below_normal

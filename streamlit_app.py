@@ -4,28 +4,20 @@ from pathlib import Path
 from io import StringIO
 
 import streamlit as st
+st.set_page_config(page_title="Structured Clinical Interview", page_icon=":material/clinical_notes:", layout="centered")
 from dotenv import load_dotenv
 
-from utils.extract_question_answer_pair import extract_question_answer_pair
-from utils.red_flag import detect_red_flag
-
-from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
-
-from interview_agent.models import ModuleLoader, InterviewState
-from interview_agent.prompts import (
-    QUESTIONER_SYSTEM_PROMPT,    
-    EXPLAIN_PROMPT,
-    CLARIFICATION_PROMPT,
-)
-from interview_agent.nodes import (
-    get_llm,  # Using lazy loading instead of direct llm import
+from langchain_core.messages import HumanMessage, AIMessage
+from backend.agent_core.interview_agent.models import ModuleLoader, InterviewState
+from backend.agent_core.interview_agent.nodes import (
+    questioner_node,
     should_clarify,
     navigator_node,
     should_diagnose,
     diagnoser_node,
     evaluator_node,
 )
-from utils.styling import apply_custom_styling
+from backend.agent_core.utils.styling import apply_custom_styling
 
 # ----------------------------- Setup / Utilities ----------------------------- #
 load_dotenv()
@@ -54,7 +46,7 @@ def check_password():
         help="Enter the application password to continue"
     )
     
-    if st.button("Access Application", type="primary", use_container_width=True):
+    if st.button("Access Application", key="login_button", type="primary", width="stretch"):
         if password_input == os.getenv("APP_PASSWORD", ""):
             st.session_state["password_correct"] = True
             st.rerun()
@@ -71,20 +63,19 @@ def check_password():
 
 
 def ensure_api_key():
-    if "OPENAI_API_KEY" not in os.environ:
-        st.warning("⚠️ OPENAI_API_KEY not found in environment variables.")
-        st.info("For Hugging Face Spaces: Add your OpenAI API key in the Spaces settings under 'Repository secrets'.")
-        st.info("For local development: Add your API key to a .env file or export it as an environment variable.")
-        
-        # Allow users to input API key directly in the interface
-        api_key = st.text_input("Enter your OpenAI API key:", type="password", help="Your API key will be used for this session only")
-        
-        if api_key:
-            os.environ["OPENAI_API_KEY"] = api_key
-            st.success("✅ API key set successfully!")
-            st.rerun()
-        else:
+    from backend.llm.config import config_store, mock_enabled, ConfigurationError
+    if mock_enabled():
+        st.info("Offline mock mode. Synthetic responses only; no provider requests are sent.")
+    else:
+        try:
+            for agent in ("questioner", "evaluator", "diagnoser", "safety"):
+                config_store.resolve(agent).require_live()
+        except ConfigurationError as exc:
+            st.error(str(exc))
+            st.info("Configure agents in the React Model Configuration page or in .env.")
             st.stop()
+    st.caption("Research screening only. A qualified clinician must review all results.")
+    st.link_button("Open model configuration application", os.getenv("CONFIG_UI_URL", "http://localhost:8000"))
 
 
 def list_available_modules():
@@ -135,69 +126,14 @@ def create_initial_state(loader: ModuleLoader, start_qid: str) -> InterviewState
 
 
 def generate_questioner_question(state: InterviewState) -> AIMessage:
-    """
-    Render the next question (or info screen) for Streamlit and return an AIMessage.
-    - For responseType == "info": show text, log it, seed "default", navigate, and skip input UI.
-    - For other types: build the system prompt and ask the LLM as before.
-    """
     q = state.module_loader.get_question(state.current_question_id)
-    rtype = (getattr(q, "responseType", "") or "").lower()
-
-    # set current response type in session state for UI logic
-    st.session_state.current_response_type = rtype
-
-    # extract previous Q&A pairs
-    q_a_pairs = extract_question_answer_pair(state.conversation_log, max_pairs=2)
-
-    # info-only
-    if rtype == "info":
-        st.markdown(q.prompt)
-        info_msg = AIMessage(content=q.prompt)
-        state.messages = list(state.messages) + [info_msg]
-        state.evaluator_results = list(state.evaluator_results) + ["default"]
-        nav_updates = navigator_node(state)
-        if nav_updates.get("module_completed"):
-            state.module_completed = True
-        if nav_updates.get("ready_for_diagnosis"):
-            state.ready_for_diagnosis = True
-        if "current_question_id" in nav_updates:
-            state.current_question_id = nav_updates["current_question_id"]
-            state.question_path = list(state.question_path) + [state.current_question_id]
-        st.session_state.state = state
-        st.session_state.skip_input = True
-        return info_msg
-
-    # normal questions
-    sys_msg = SystemMessage(content=QUESTIONER_SYSTEM_PROMPT.format(
-        question=q.prompt,
-        q_a_pairs=q_a_pairs
-    ))
-
-    if len(state.evaluator_results) > 0:
-        last_label = state.evaluator_results[-1]
-        if last_label == "explain request":
-            patient_response = state.messages[-1].content if state.messages else ""
-            sys_msg = SystemMessage(content=EXPLAIN_PROMPT.format(
-                response=patient_response,
-                current_question=q.prompt
-            ))
-        elif last_label == "rephrase needed":
-            patient_response = state.messages[-1].content if state.messages else ""
-            evaluator_reasoning = state.messages[-2].content if len(state.messages) >= 2 else "Response was unclear"
-            sys_msg = SystemMessage(content=CLARIFICATION_PROMPT.format(
-                question=q.prompt,
-                response=patient_response,
-                reasoning=evaluator_reasoning
-            ))
-
-    response = get_llm().invoke([sys_msg])
-    if not isinstance(response, AIMessage):
-        response = AIMessage(content=getattr(response, "content", str(response)))
-    return response
-
-
-
-
+    st.session_state.current_response_type = q.responseType.lower()
+    state.web_session = True
+    updates = questioner_node(state)
+    state.messages = list(state.messages) + updates["messages"]
+    state.evaluator_results += updates.get("evaluator_results", [])
+    state.conversation_log += updates.get("conversation_log", [])
+    return state.messages[-1]
 
 
 def apply_navigator_updates(state: InterviewState, updates: dict) -> InterviewState:
@@ -209,6 +145,7 @@ def apply_navigator_updates(state: InterviewState, updates: dict) -> InterviewSt
         state.ready_for_diagnosis = updates["ready_for_diagnosis"]
     if "current_question_id" in updates:
         state.current_question_id = updates["current_question_id"]
+        state.question_path = updates.get("question_path", state.question_path)
     return state
 
 
@@ -253,13 +190,15 @@ def display_evaluator_feedback(evaluator_result: dict, user_answer: str):
     # Extract the classification and reasoning
     classification = evaluator_result.get("evaluator_results", [""])[0] if evaluator_result.get("evaluator_results") else ""
     reasoning_msg = evaluator_result.get("messages", [None])[0]
-    if classification == "red_flag":
+    if classification in ("red_flag", "human_review"):
         reasoning = st.session_state.red_flag_message
     else:
         reasoning = reasoning_msg.content if reasoning_msg else "No reasoning provided"
     
-    if classification == "red_flag":
-        st.markdown('<p style="color: red; font-weight: bold;">🚨 <strong>Evaluator Decision: RED_FLAG</strong> - Crisis detected</p>', unsafe_allow_html=True)
+    if classification == "human_review":
+        st.error("Safety evaluation unavailable. Screening stopped for human review.")
+    elif classification == "red_flag":
+        st.error("Safety concern detected. Screening stopped for human review.")
     elif classification == "yes":
         st.success("✅ **Evaluator Decision: YES** - Answer accepted")
     elif classification == "no":
@@ -316,7 +255,6 @@ if "app_state" not in st.session_state:
 
 
 # ----------------------------------- UI -------------------------------------- #
-st.set_page_config(page_title="Structured Clinical Interview", page_icon="🗣️", layout="centered")
 
 apply_custom_styling()
 
@@ -392,19 +330,16 @@ state: InterviewState = st.session_state.state
 
 if st.session_state.finished:
     if st.session_state.red_flag_detected:
-        st.error("🚨 **CRISIS ALERT** 🚨")
-        st.markdown("It looks like you may be going through a very difficult time.")
-        st.markdown("If you feel you are in immediate danger, please call 911 or your local emergency services:")
-        st.markdown("- **Emergency Services**: 911")
-        st.markdown("- **National Suicide Prevention Lifeline**: 988")        
-        st.markdown("---")
-        st.info("The interview has been stopped for your safety. Please seek immediate professional help.")
-        
+        st.error("Routine screening has stopped. A qualified clinician must review this session.")
+        st.write(st.session_state.red_flag_message)
+        if state.evaluator_results[-1] == "red_flag":
+            st.info("If you are in immediate danger, contact local emergency services.")
+
         # Add feedback section even for red flag cases
         st.markdown("---")
         st.markdown("### Help Us Improve")
         st.markdown("Your feedback helps us make this tool better for everyone.")
-        if st.button("📝 Share Your Feedback", type="secondary", use_container_width=True, key="red_flag_feedback"):
+        if st.button("📝 Share Your Feedback", type="secondary", width="stretch", key="red_flag_feedback"):
             st.markdown("Please visit: [https://docs.google.com/forms/d/1kwnEcoh_XnVidUVthPu66d3Wr2w8beN3ywQ8NvkLmMQ/edit](https://docs.google.com/forms/d/1kwnEcoh_XnVidUVthPu66d3Wr2w8beN3ywQ8NvkLmMQ/edit)")
     else:
         st.success("Interview completed.")
@@ -464,7 +399,7 @@ if st.session_state.finished:
         st.markdown("---")
         st.markdown("### Help Us Improve")
         st.markdown("Your feedback helps us make this tool better for everyone.")
-        if st.button("📝 Share Your Feedback", type="secondary", use_container_width=True):
+        if st.button("📝 Share Your Feedback", type="secondary", width="stretch"):
             st.markdown("Please visit: [https://docs.google.com/forms/d/1kwnEcoh_XnVidUVthPu66d3Wr2w8beN3ywQ8NvkLmMQ/edit](https://docs.google.com/forms/d/1kwnEcoh_XnVidUVthPu66d3Wr2w8beN3ywQ8NvkLmMQ/edit)")
     
     st.stop()
@@ -473,19 +408,15 @@ if not st.session_state.awaiting_answer:
     question_msg = generate_questioner_question(state)
     st.session_state.last_question = question_msg.content  # stores for display/logging
 
-    # If it was an 'info' screen (like A_PAST_INTRO), auto-advance and skip input UI
-    if st.session_state.get("skip_input"):
-        # Show a "Continue" button instead of rerunning instantly
-        st.session_state.skip_input = False  # reset flag
+    st.session_state.awaiting_answer = True
 
-        if st.button("Continue"):
-            st.session_state.awaiting_answer = False
-            st.rerun()
-        else:
-            st.stop()  # Stop execution until the user clicks
-
-    else:
-        st.session_state.awaiting_answer = True  # show input widget
+if st.session_state.current_response_type == "info":
+    st.write(st.session_state.last_question)
+    if st.button("Continue"):
+        st.session_state.state = apply_navigator_updates(state, navigator_node(state))
+        st.session_state.awaiting_answer = False
+        st.rerun()
+    st.stop()
 
 
 st.markdown("---")
@@ -525,14 +456,14 @@ if st.session_state.get("latest_evaluator_result"):
     
     # Show appropriate button based on red flag detection
     if st.session_state.red_flag_detected:
-        if st.button("Continue to Crisis Resources", use_container_width=True, type="primary"):
+        if st.button("View review notice", width="stretch", type="primary"):
             # Red flag detected - finish interview and show crisis alert
             st.session_state.finished = True
             save_conversation_log(state.conversation_log, st.session_state.thread_id)
             st.session_state.latest_evaluator_result = None
             st.rerun()
     else:
-        if st.button("Next Question", use_container_width=True, type="primary"):
+        if st.button("Next Question", width="stretch", type="primary"):
             # Run navigator to determine next step (this sets ready_for_diagnosis if needed)
             if should_clarify(state) == "continue":
                 updates = navigator_node(state)
@@ -542,7 +473,7 @@ if st.session_state.get("latest_evaluator_result"):
             st.session_state.state = state
 
             # Check if we should diagnose or end the interview
-            branch = should_diagnose(state)
+            branch = should_diagnose(state) if should_clarify(state) == "continue" else "continue"
             if branch == "diagnose":
                 diag = diagnoser_node(state)
                 state.diagnosis_content = diag.get("diagnosis_content")
@@ -577,9 +508,9 @@ if st.session_state.current_response_type not in ["descriptive", "quantity", "ch
     col1, col2 = st.columns([1, 1])
 
     with col1:
-        yes_clicked = st.button("Yes", use_container_width=True, type="secondary")
+        yes_clicked = st.button("Yes", width="stretch", type="secondary")
     with col2:
-        no_clicked = st.button("No", use_container_width=True, type="secondary")
+        no_clicked = st.button("No", width="stretch", type="secondary")
 else:
     yes_clicked = no_clicked = False
 
@@ -589,9 +520,9 @@ user_input = st.text_area("Your answer", height=120, key="answer_input")
 col3, col4 = st.columns([1, 1])
 
 with col3:
-    submit_clicked = st.button("Submit answer", use_container_width=True)
+    submit_clicked = st.button("Submit answer", width="stretch")
 with col4:
-    cancel_clicked = st.button("Cancel / Reset", use_container_width=True)
+    cancel_clicked = st.button("Cancel / Reset", width="stretch")
 
 if cancel_clicked:
     st.session_state.awaiting_answer = False
@@ -626,10 +557,12 @@ if answer:
     state.messages = list(state.messages) + evaluator_result["messages"]
     state.evaluator_results = list(state.evaluator_results) + evaluator_result["evaluator_results"]
 
+    state.conversation_log += evaluator_result.get("conversation_log", [])
     # Check if the latest evaluator result is a red flag
-    if evaluator_result["evaluator_results"] and evaluator_result["evaluator_results"][0].lower() == "red_flag":
+    if evaluator_result["evaluator_results"] and evaluator_result["evaluator_results"][0].lower() in ("red_flag", "human_review"):
         st.session_state.red_flag_detected = True
-        st.session_state.red_flag_message = detect_red_flag(answer)[1]
+        st.session_state.red_flag_message = evaluator_result["messages"][0].content
+        state.human_review_required = True
         # Don't immediately finish - let the evaluator feedback show first
         # The interview will be marked as finished when user sees the feedback
 

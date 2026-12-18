@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import type { CreateSessionResponse, AnswerResponse } from '../../services/types'
-import { api } from '../../services/api'
+import { agentNames, api, ApiError } from '../../services/api'
 import Container from '../ui/Container'
 import Spinner from '../ui/Spinner'
 import Skeleton from '../ui/Skeleton'
@@ -15,7 +15,23 @@ import LatestResult from './LatestResult'
 import AnswerForm from './AnswerForm'
 import FinishedView from './FinishedView'
 
-export default function Interview({ modulePath }: { modulePath: string }) {
+function RequestError({ error, onConfigure, children }: {
+  error: Error; onConfigure: (agent: string) => void; children?: React.ReactNode
+}) {
+  const agent = error instanceof ApiError ? error.agent : undefined
+  if (!agent) return <p role="alert" className="text-danger">{error.message}</p>
+  return (
+    <div role="alert" className="space-y-2 rounded-lg border border-warning-line bg-warning-soft p-4 text-warning">
+      <p className="font-semibold">{error.message}</p>
+      {children}
+      <button className="rounded border border-warning-line bg-panel px-3 py-2" onClick={() => onConfigure(agent)}>
+        Open {agentNames[agent]} settings
+      </button>
+    </div>
+  )
+}
+
+export default function Interview({ modulePath, onConfigure }: { modulePath: string; onConfigure: (agent: string) => void }) {
   const [threadId, setThreadId] = useState<string | null>(null)
   const [question, setQuestion] = useState('')
   const [responseType, setResponseType] = useState('')
@@ -84,13 +100,18 @@ export default function Interview({ modulePath }: { modulePath: string }) {
       <Container>
         <div className="flex items-center gap-3">
           <Spinner />
-          <p className="text-slate-700">Preparing first question...</p>
+          <p className="text-body">Preparing first question...</p>
         </div>
         <Skeleton className="h-24" />
         <Skeleton className="h-10" />
       </Container>
     )
-  if (createSession.isError) return <Container><p className="text-red-600">Failed to start session.</p></Container>
+  if (createSession.isError) return (
+    <Container>
+      <RequestError error={createSession.error} onConfigure={onConfigure} />
+      <button className="rounded bg-primary px-4 py-2 text-on-primary" onClick={() => createSession.mutate()}>Retry first question</button>
+    </Container>
+  )
   if (!threadId) return null
 
   if (finished) {
@@ -111,7 +132,7 @@ export default function Interview({ modulePath }: { modulePath: string }) {
           <AudioPlayControl 
             key={question} 
             text={question} 
-            uiLocked={uiLocked} 
+            uiLocked={disabled}
             onLock={() => setUiLocked(true)} 
             onUnlock={() => setUiLocked(false)} 
             label="Read question aloud" 
@@ -123,6 +144,9 @@ export default function Interview({ modulePath }: { modulePath: string }) {
         <div className="space-y-3">
           <LatestResult
             latest={latest}
+            uiLocked={disabled}
+            onLock={() => setUiLocked(true)}
+            onUnlock={() => setUiLocked(false)}
             submittedAnswer={submittedAnswer}
             disabled={disabled}
             isSubmitPending={submit.isPending}
@@ -131,6 +155,9 @@ export default function Interview({ modulePath }: { modulePath: string }) {
             onCrisisContinue={() => setFinished(true)}
           />
         </div>
+      ) : responseType === 'info' ? (
+        <button className="rounded-lg bg-primary hover:bg-primary-hover px-4 py-2 text-on-primary" disabled={disabled}
+          onClick={() => goNext.mutate(threadId)}>Continue</button>
       ) : (
         <AnswerForm
           responseType={responseType}
@@ -142,6 +169,12 @@ export default function Interview({ modulePath }: { modulePath: string }) {
         />
       )}
 
+      {submit.isError && <RequestError error={submit.error} onConfigure={onConfigure}>
+        <p>Check the settings before submitting again. Your draft is still here, and the safety check will run again.</p>
+      </RequestError>}
+      {goNext.isError && <RequestError error={goNext.error} onConfigure={onConfigure}>
+        <p>The interview has not advanced. Check the settings and retry this step before the session expires.</p>
+      </RequestError>}
       {(submit.isPending || goNext.isPending) && <LoadingOverlay label={busyLabel} />}
     </Container>
   )

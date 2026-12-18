@@ -1,3 +1,12 @@
+export type ScreeningGroup = {
+  diagnosis: boolean
+  reasoning: string
+  timeFrame?: string | null
+  insight?: string | null
+  ticRelated?: boolean | null
+  fearRestricted?: boolean | null
+}
+
 export type ModuleInfo = {
   id: string
   name: string
@@ -7,7 +16,6 @@ export type ModuleInfo = {
 
 export type CreateSessionRequest = {
   modulePath: string
-  apiKey?: string
 }
 
 export type CreateSessionResponse = {
@@ -22,6 +30,7 @@ export type CreateSessionResponse = {
 export type AnswerResponse = {
   classification: string
   reasoning: string
+  humanReviewRequired?: boolean
   redFlag: boolean
   redFlagMessage?: string
   redacted?: boolean
@@ -36,6 +45,6 @@ export type NextResponse = {
   progress?: number
   questionId?: string
   moduleName?: string
-  diagnosis?: Record<string, any>
+  diagnosis?: Record<string, ScreeningGroup>
 }
 

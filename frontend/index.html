@@ -1,7 +1,15 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Apply the saved theme before the first paint, even on a slow connection.
+      try {
+        if (localStorage.getItem('interview.theme') === 'light') {
+          document.documentElement.dataset.theme = 'light'
+        }
+      } catch { /* Storage is optional. */ }
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Structured Clinical Interview and Assessment</title>
   </head>

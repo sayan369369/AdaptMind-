@@ -9,6 +9,8 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+from backend.llm.research import prediction_file
+
 from benchmark_modules import MODULES
 
 
@@ -34,7 +36,7 @@ def parse_args():
 
 
 def load_module_rows(module_letter: str) -> pd.DataFrame:
-    baseline_csv = f"baselines/module_{module_letter}/predictions_single_llm_gpt-4o-mini.csv"
+    baseline_csv = prediction_file(f"baselines/module_{module_letter}/predictions_single_llm.csv")
     patients_json = (
         f"backend/agent_core/interview_agent/prompts/"
         f"patients_with_system_prompts_module_{module_letter}.json"

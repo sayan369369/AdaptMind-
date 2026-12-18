@@ -6,7 +6,6 @@ import uuid
 from dataclasses import dataclass
 from typing import Optional, Any, List, Dict
 
-from upstash_redis import Redis
 from backend.agent_core.interview_agent.models import InterviewState, ModuleLoader
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -22,7 +21,6 @@ class SessionData:
     red_flag_detected: bool = False
     red_flag_message: str = ""
     diagnosis_result: Optional[Any] = None
-    api_key: Optional[str] = None
 
 
 def _serialize_messages(messages: List[Any]) -> List[Dict[str, str]]:
@@ -68,6 +66,8 @@ def _serialize_state(state: InterviewState) -> Dict[str, Any]:
         "evaluator_results": state.evaluator_results,
         "patient_agent": state.patient_agent,
         "red_flag": state.red_flag,
+        "human_review_required": state.human_review_required,
+        "awaiting_answer": state.awaiting_answer,
         "module_completed": state.module_completed,
         "ready_for_diagnosis": state.ready_for_diagnosis,
         "diagnosis_content": _jsonable(state.diagnosis_content),
@@ -84,6 +84,8 @@ def _deserialize_state(data: Dict[str, Any], loader: ModuleLoader) -> InterviewS
         evaluator_results=data.get("evaluator_results", []),
         patient_agent=data.get("patient_agent", False),
         red_flag=data.get("red_flag", True),
+        human_review_required=data.get("human_review_required", False),
+        awaiting_answer=data.get("awaiting_answer", False),
         module_completed=data.get("module_completed", False),
         ready_for_diagnosis=data.get("ready_for_diagnosis", False),
         diagnosis_content=data.get("diagnosis_content", {}),
@@ -97,6 +99,7 @@ class RedisSessionStore:
         token = os.getenv("UPSTASH_REDIS_REST_TOKEN")
         if not url or not token:
             raise RuntimeError("Upstash Redis env vars not set: UPSTASH_REDIS_REST_URL, UPSTASH_REDIS_REST_TOKEN")
+        from upstash_redis import Redis
         self.redis = Redis(url=url, token=token)
         self.ttl_seconds = int(os.getenv("SESSION_TTL_SECONDS", "10800"))  # default 3 hours
 
@@ -110,7 +113,6 @@ class RedisSessionStore:
             "red_flag_detected": False,
             "red_flag_message": "",
             "diagnosis_result": None,
-            "api_key": None,
             "state": _serialize_state(state),
         }
         key = self._key(tid)
@@ -140,19 +142,11 @@ class RedisSessionStore:
             red_flag_detected=raw.get("red_flag_detected", False),
             red_flag_message=raw.get("red_flag_message", ""),
             diagnosis_result=raw.get("diagnosis_result"),
-            api_key=raw.get("api_key"),
         )
 
     def save_state(self, thread_id: str, state: InterviewState) -> None:
         raw = self._load_raw(thread_id)
         raw["state"] = _serialize_state(state)
-        key = self._key(thread_id)
-        self.redis.set(key, json.dumps(raw))
-        self.redis.expire(key, self.ttl_seconds)
-
-    def set_api_key(self, thread_id: str, api_key: Optional[str]) -> None:
-        raw = self._load_raw(thread_id)
-        raw["api_key"] = api_key
         key = self._key(thread_id)
         self.redis.set(key, json.dumps(raw))
         self.redis.expire(key, self.ttl_seconds)
@@ -186,6 +180,42 @@ class RedisSessionStore:
         self.redis.delete(self._key(thread_id))
 
 
-SESSION_STORE = RedisSessionStore()
+class MemoryRedis:
+    """Local development storage implementing the existing persistence contract."""
+    def __init__(self):
+        self.values = {}
+        self.expiry = {}
+        import threading
+        self.lock = threading.RLock()
+
+    def set(self, key, value):
+        with self.lock:
+            self.values[key] = value
+
+    def get(self, key):
+        import time
+        with self.lock:
+            if self.expiry.get(key, float("inf")) < time.time():
+                self.delete(key)
+            return self.values.get(key)
+
+    def expire(self, key, ttl):
+        import time
+        with self.lock:
+            self.expiry[key] = time.time() + ttl
+
+    def delete(self, key):
+        with self.lock:
+            self.values.pop(key, None)
+            self.expiry.pop(key, None)
+
+
+class MemorySessionStore(RedisSessionStore):
+    def __init__(self):
+        self.redis = MemoryRedis()
+        self.ttl_seconds = int(os.getenv("SESSION_TTL_SECONDS", "10800"))
+
+
+SESSION_STORE = RedisSessionStore() if os.getenv("SESSION_STORE", "memory") == "redis" else MemorySessionStore()
 
 

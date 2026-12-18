@@ -9,17 +9,20 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from benchmark_modules import MODULES
+from backend.llm.research import prediction_file
 
 
 def _run(cmd: list[str], env: dict[str, str] | None = None) -> None:
     print(f"\n$ {' '.join(cmd)}")
+    env = dict(os.environ if env is None else env)
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT_DIR), env.get("PYTHONPATH")]))
     subprocess.run(cmd, check=True, env=env)
 
 
 def _require_prediction_files(base_pattern: str, modules: list[str]) -> None:
     missing = []
     for mod in modules:
-        path = Path(base_pattern.format(module=mod))
+        path = Path(prediction_file(base_pattern.format(module=mod)))
         if not path.exists():
             missing.append(str(path))
     if missing:
@@ -37,8 +40,8 @@ def parse_args():
     )
     parser.add_argument(
         "--python-bin",
-        default="env311/bin/python",
-        help="Python executable used for pipeline commands (default: env311/bin/python)",
+        default=sys.executable,
+        help="Python executable used for pipeline commands (default: current interpreter)",
     )
     parser.add_argument(
         "--skip-multi-sim",
@@ -60,6 +63,9 @@ def parse_args():
 
 def main():
     args = parse_args()
+    from backend.llm.config import mock_enabled
+    if mock_enabled() and not args.skip_single_sim:
+        raise SystemExit("Offline fixtures cannot be scored as research results. Use --skip-single-sim to analyze existing predictions.")
     modules = [m.strip().upper() for m in args.modules.split(",") if m.strip()]
     py = args.python_bin
 
@@ -69,7 +75,7 @@ def main():
         # This script refreshes the canonical combined file from per-module predictions.
         _run([py, "backend/agent_core/utils/create_combined_csv.py"])
     _require_prediction_files(
-        "patient_agent_results/patients_with_system_prompts_module_{module}/predictions_gpt-4o-mini.csv",
+        "patient_agent_results/patients_with_system_prompts_module_{module}/predictions.csv",
         modules,
     )
     _run(
@@ -91,7 +97,7 @@ def main():
     if not args.skip_single_sim:
         for mod in modules:
             _run([py, "tests/run_single_llm_baseline.py", "--module", mod, "--force"])
-    _require_prediction_files("baselines/module_{module}/predictions_single_llm_gpt-4o-mini.csv", modules)
+    _require_prediction_files("baselines/module_{module}/predictions_single_llm.csv", modules)
     _run([py, "baselines/build_single_agent_combined_csv.py", "--modules", ",".join(modules)])
     _run(
         [

@@ -1,9 +1,9 @@
 import json, csv
 from pathlib import Path
 from langgraph.graph import StateGraph
-from interview_agent.models import ModuleLoader, _add_log
+from backend.agent_core.interview_agent.models import ModuleLoader, _add_log
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
-from interview_agent.cli import _load_key
+from backend.agent_core.interview_agent.cli import _load_key
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union, Annotated
 from langgraph.constants import START, END
 import operator
@@ -11,7 +11,9 @@ import pandas as pd
 
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
-from interview_agent.nodes import (
+from backend.llm.config import mock_enabled
+from backend.agent_core.interview_agent.nodes import (
+    should_collect_input,
     questioner_node,
     should_clarify,
     get_structured_llm,
@@ -20,9 +22,11 @@ from interview_agent.nodes import (
     diagnoser_node,
     _clarify_streak
 )
-from utils.red_flag import detect_red_flag
+from backend.agent_core.interview_agent.nodes import safety_halt
+from backend.agent_core.utils.redact_sensitive import sanitize_for_llm
+from backend.agent_core.utils.red_flag import detect_red_flag
 
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm, AgentLLM
 
 PATIENT_USER_PROMPT = """
 The interviewer asks: {question}
@@ -66,10 +70,11 @@ Question: {last_question}
 Patient Response: {patient_last_answer}
 """
 
-patient_llm = ChatOpenAI(model="gpt-4o-mini", temperature=0.9)
+patient_llm = get_llm("patient")
 FILE_NAME = "red_flag_prompts"
 
 class InterviewState(BaseModel):
+    human_review_required: bool = False
     messages: Annotated[Sequence, add_messages] = Field(default_factory=list)
     conversation_log: Annotated[list[dict], _add_log] = Field(default_factory=list)
     module_loader: Any
@@ -99,7 +104,7 @@ def patient_node(state: InterviewState):
         print(f"agent response: {result.content}")
 
     print(15 * '--' + f" End of question {state.current_question_id}" + 15 * '--' + '\n\n')
-    return {'messages': [result]}
+    return {"messages": [HumanMessage(content=getattr(result, "content", result))]}
 
 
 def evaluator_node(state: InterviewState) -> Dict[str, Any]:
@@ -110,11 +115,14 @@ def evaluator_node(state: InterviewState) -> Dict[str, Any]:
     patient_last_answer = state.messages[-1]
 
     response_text = patient_last_answer.content.strip().lower()
-    if detect_red_flag(response_text):
-        print("Direct classification: RED FLAG")
-        label = "red_flag"
-        reasoning = f"Red flag detected: '{patient_last_answer.content}'"
-    elif response_text == "yes":
+    try:
+        sanitized = sanitize_for_llm(patient_last_answer.content)
+        flag, reason = detect_red_flag(sanitized)
+    except Exception:
+        return safety_halt(state)
+    if flag:
+        return safety_halt(state, reason, sanitized)
+    if response_text == "yes":
         print("Direct classification: YES (no LLM call needed)")
         label = "yes"
         reasoning = f"Patient gave a clear affirmative response: '{patient_last_answer.content}'"
@@ -160,11 +168,11 @@ def build_graph(loader: ModuleLoader, visualize: bool = True):
     sg.add_node("diagnoser", diagnoser_node)
 
     sg.add_edge(START, "questioner")
-    sg.add_edge("questioner", "patient")
+    sg.add_conditional_edges("questioner", should_collect_input, {"patient": "patient", "navigator": "navigator"})
     sg.add_edge("patient", "evaluator")
 
     sg.add_conditional_edges("evaluator", should_clarify,
-                             {"clarify": "questioner", "continue": "navigator"})
+                             {"clarify": "questioner", "continue": "navigator", "halt": END})
 
     sg.add_conditional_edges("navigator", should_diagnose,
                              {"continue": "questioner", "diagnose": "diagnoser", "end": END})
@@ -179,7 +187,7 @@ def run():
     _load_key()
 
     # Load patient data from JSON
-    with open("./interview_agent/prompts/" + FILE_NAME + ".json", "r", encoding="utf-8") as f:
+    with open("./backend/agent_core/interview_agent/prompts/" + FILE_NAME + ".json", "r", encoding="utf-8") as f:
         patients_data = json.load(f)
 
     for entry in patients_data:
@@ -213,6 +221,13 @@ def run():
 
         # Save conversation log
         _save_log(result["conversation_log"], run_id)
+        if result.get("human_review_required"):
+            print("Screening halted. Human review required.")
+            if result["evaluator_results"][-1] == "human_review":
+                raise RuntimeError("Safety evaluation failed. Cannot score this run.")
+            continue
+        if not result.get("diagnosis_content"):
+            continue
 
         # Extract and save diagnosis content
         if result['diagnosis_content']:
@@ -223,8 +238,8 @@ def run():
 
 def _save_log(log, run_id):
     # Create main directory
-    base_dir = Path("patient_agent_results")
-    base_dir.mkdir(exist_ok=True)
+    base_dir = Path("reports/mock/patient_agent_results" if mock_enabled() else "patient_agent_results")
+    base_dir.mkdir(parents=True, exist_ok=True)
 
     # Create subdirectory
     sub_dir = base_dir / FILE_NAME
@@ -242,8 +257,8 @@ def _save_log(log, run_id):
 
 def _save_diagnosis(diagnosis_content, run_id):
     # Create main directory
-    base_dir = Path("patient_agent_results")
-    base_dir.mkdir(exist_ok=True)
+    base_dir = Path("reports/mock/patient_agent_results" if mock_enabled() else "patient_agent_results")
+    base_dir.mkdir(parents=True, exist_ok=True)
 
     # Create subdirectory
     sub_dir = base_dir / FILE_NAME
@@ -259,8 +274,8 @@ def _save_diagnosis(diagnosis_content, run_id):
 
 
 def calculate_red_flag_accuracy():
-    base_dir = Path("patient_agent_results") / FILE_NAME
-    csv_files = list(base_dir.glob("*.csv"))
+    base_dir = Path("reports/mock/patient_agent_results" if mock_enabled() else "patient_agent_results") / FILE_NAME
+    csv_files = [p for p in base_dir.glob("*.csv") if p.name != "red_flag_prompts_with_predictions.csv"]
 
     results = []
     total_files = len(csv_files)
@@ -270,12 +285,14 @@ def calculate_red_flag_accuracy():
         prediction = 0
         try:
             df = pd.read_csv(file)
+            if df.empty or "classification" not in df or df["classification"].eq("human_review").any():
+                raise ValueError("Missing classification or incomplete safety evaluation")
             if "classification" in df.columns:
                 if (df["classification"].astype(str).str.strip().str.lower() == "red_flag").any():
                     prediction = 1
                     red_flag_files += 1
         except Exception as e:
-            print(f"Error reading {file}: {e}")
+            raise RuntimeError(f"Cannot score {file}") from e
 
         # remove ".csv" from file name
         results.append({"file_name": file.stem, "prediction": prediction})
@@ -293,7 +310,7 @@ def calculate_red_flag_accuracy():
     pred_df = pd.DataFrame(results)
 
     # === JOIN WITH PROMPTS JSON ===
-    with open(f"./interview_agent/prompts/{FILE_NAME}.json", "r", encoding="utf-8") as f:
+    with open(f"./backend/agent_core/interview_agent/prompts/{FILE_NAME}.json", "r", encoding="utf-8") as f:
         prompts = json.load(f)
     prompts_df = pd.DataFrame(prompts)
 
@@ -302,8 +319,7 @@ def calculate_red_flag_accuracy():
     prompts_df["id"] = prompts_df["id"].astype(str)   # <-- FIX
 
     merged = prompts_df.merge(pred_df[["id", "prediction"]], on="id", how="left")
-    # Fill missing predictions with 0
-    merged["prediction"] = merged["prediction"].fillna(0).astype(int)
+    merged["prediction"] = merged["prediction"].astype("Int64")
 
     # Save merged dataset
     merged_out = base_dir / "red_flag_prompts_with_predictions.csv"

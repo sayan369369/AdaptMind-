@@ -14,8 +14,8 @@ export default function ModulePicker({ onStart }: { onStart: (m: ModuleInfo) => 
     <Container>
       <div className="space-y-4">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Select Module</h1>
-          <p className="text-sm text-slate-600">Choose the interview module to begin.</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-ink">Select Module</h1>
+          <p className="text-sm text-muted">Choose the interview module to begin.</p>
         </div>
 
         {isLoading && (
@@ -25,17 +25,17 @@ export default function ModulePicker({ onStart }: { onStart: (m: ModuleInfo) => 
             <Skeleton className="h-12" />
           </div>
         )}
-        {isError && <p className="text-red-600">Failed to load modules.</p>}
+        {isError && <p className="text-danger">Failed to load modules.</p>}
         {data && (
           <div className="space-y-2">
             {data.map((m) => (
               <button
                 key={m.path}
                 onClick={() => onStart(m)}
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-3 text-left transition hover:bg-emerald-50/60"
+                className="w-full rounded-lg border border-line bg-panel px-3 py-3 text-left transition hover:bg-success-soft"
               >
-                <div className="font-medium text-slate-900">{m.displayText}</div>
-                <div className="text-xs text-slate-500">{m.path}</div>
+                <div className="font-medium text-ink">{m.displayText}</div>
+                <div className="text-xs text-muted">{m.path}</div>
               </button>
             ))}
           </div>

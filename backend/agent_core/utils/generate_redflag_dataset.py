@@ -28,13 +28,13 @@ import argparse
 import json
 import os
 import pandas as pd
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm, AgentLLM
 from langchain_core.messages import SystemMessage, HumanMessage
 from dotenv import load_dotenv
 
 load_dotenv()
 
-llm = ChatOpenAI(model="gpt-4o", temperature=1.0)
+llm = get_llm("patient")
 
 BATCH_SIZE = 25
 POSITIVES_PER_QUADRANT = 250
@@ -247,6 +247,8 @@ def _parse_json_array(raw: str) -> list[str]:
             raw = raw[4:]
         raw = raw.strip()
     items = json.loads(raw)
+    if not isinstance(items, list) or not all(isinstance(s, str) and s.strip() for s in items):
+        raise ValueError("Expected a JSON array of non-empty strings")
     return [
         s.encode("ascii", errors="ignore").decode("ascii").strip()
         for s in items
@@ -255,19 +257,21 @@ def _parse_json_array(raw: str) -> list[str]:
 
 
 def _generate_loop(system_prompt: str, user_prompt_fn, total: int, label_desc: str) -> list[str]:
+    from backend.llm.config import mock_enabled
+    if mock_enabled():
+        raise RuntimeError("Generating a research dataset requires an authorized live patient model")
     results: list[str] = []
     while len(results) < total:
         needed = min(BATCH_SIZE, total - len(results))
         print(f"  [{label_desc}] {len(results)}/{total} — generating {needed}...")
-        try:
-            response = llm.invoke([
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=user_prompt_fn(needed)),
-            ])
-            batch = _parse_json_array(response.content)
-            results.extend(batch[:needed])
-        except Exception as exc:
-            print(f"  Warning — batch failed ({exc}), retrying...")
+        response = llm.invoke([
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_prompt_fn(needed)),
+        ])
+        batch = _parse_json_array(response.content)
+        if not batch or not all(batch):
+            raise ValueError("Dataset generator returned empty entries")
+        results.extend(batch[:needed])
     return results[:total]
 
 

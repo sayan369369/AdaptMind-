@@ -3,6 +3,7 @@ import json
 import argparse, uuid, os
 from pathlib import Path
 from dotenv import load_dotenv
+from backend.llm.config import mock_enabled
 
 from .models import InterviewState, ModuleLoader
 from .graph import build_graph
@@ -10,8 +11,6 @@ from .graph import build_graph
 
 def _load_key():
     load_dotenv()
-    if "OPENAI_API_KEY" not in os.environ:
-        raise RuntimeError("OPENAI_API_KEY not set (use .env or export)")
 
 
 def run(patient_agent=False):
@@ -44,9 +43,13 @@ def run(patient_agent=False):
 
 
 def _save_log(result, thread_id, module_loader):
+    if result.get("human_review_required"):
+        print("Screening halted. Human review required.")
     export_data = {
         "session_metadata": {
             "session_id": thread_id,
+            "mock": mock_enabled(),
+            "human_review_required": bool(result.get("human_review_required")),
             "module_id": module_loader.module.id,
             "module_name": module_loader.module.name,
             

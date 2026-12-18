@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { BASE_URL } from '../../services/api'
+import { useVoiceStatus } from '../../hooks/useVoiceStatus'
+import { requestTTS } from '../../services/voice'
 
 type Props = {
   text: string
@@ -10,121 +11,82 @@ type Props = {
 }
 
 export default function AudioPlayControl({ text, uiLocked, onLock, onUnlock, label }: Props) {
-  const [loading, setLoading] = useState(false)
+  const { data, isPending } = useVoiceStatus()
+  const [voice, setVoice] = useState<SpeechSynthesisVoice>()
   const [playing, setPlaying] = useState(false)
+  const [error, setError] = useState('')
+  const cancel = useRef<(() => void) | null>(null)
   const [progress, setProgress] = useState(0)
-  const [indeterminate, setIndeterminate] = useState(false)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
-  const audioTextRef = useRef<string | null>(null)
-  const rafRef = useRef<number | null>(null)
 
   useEffect(() => {
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current)
-      if (audioRef.current) {
-        try {
-          audioRef.current.pause()
-          audioRef.current.currentTime = 0
-          URL.revokeObjectURL(audioRef.current.src)
-        } catch {
-          // ignore cleanup errors
-        }
-      }
-    }
-  }, [])
+    const synth = window.speechSynthesis
+    if (!synth || data?.tts) return
+    const load = () => setVoice(synth.getVoices().find(v => v.localService && /^en([-_]|$)/i.test(v.lang)))
+    load()
+    synth.addEventListener('voiceschanged', load)
+    return () => synth.removeEventListener('voiceschanged', load)
+  }, [data?.tts])
 
-  const tick = () => {
-    const a = audioRef.current
-    if (!a) return
-    const dur = a.duration || 0
-    const cur = a.currentTime || 0
-    const finite = Number.isFinite(dur) && dur > 0
-    setIndeterminate(!finite)
-    if (finite) setProgress(Math.min(100, (cur / dur) * 100))
-    if (!a.paused) rafRef.current = requestAnimationFrame(tick)
-  }
+  useEffect(() => () => { cancel.current?.() }, [text])
 
-  const stopPlayback = () => {
-    if (audioRef.current) {
-      audioRef.current.pause()
-      audioRef.current.currentTime = 0
-    }
-    setPlaying(false)
-    onUnlock?.()
-  }
+  if (isPending) return null
+  if (!data?.tts && !voice) return <p className="text-sm text-muted">Read-aloud unavailable. No local English voice or configured speech service.</p>
 
   const handleClick = async () => {
-    if (!text || loading) return
-    if (playing) {
-      stopPlayback()
-      return
+    if (cancel.current) { cancel.current(); return }
+    if (uiLocked || !text) return
+    setError('')
+    setProgress(0)
+    const controller = new AbortController()
+    let audio: HTMLAudioElement | undefined
+    let utterance: SpeechSynthesisUtterance | undefined
+    const finish = (message = '') => {
+      if (controller.signal.aborted) return
+      controller.abort()
+      cancel.current = null
+      if (audio) {
+        audio.pause()
+        URL.revokeObjectURL(audio.src)
+      }
+      if (utterance) window.speechSynthesis.cancel()
+      setPlaying(false)
+      setError(message)
+      onUnlock?.()
     }
-    // reuse audio ONLY if it matches the current text
-    if (audioRef.current && audioTextRef.current === text) {
-      await audioRef.current.play()
-      setPlaying(true)
-      onLock?.()
-      rafRef.current = requestAnimationFrame(tick)
-      return
-    }
-
-    // Otherwise, clear state and fetch new
-    if (audioRef.current) {
-      audioRef.current.pause()
-      audioRef.current = null
-    }
-
-    setLoading(true)
+    cancel.current = finish
+    setPlaying(true)
+    onLock?.()
+    const failed = () => finish('Playback failed. You can continue by reading the text.')
     try {
-      // Add timestamp to ensure browser doesn't cache stale text
-      const audio = new Audio(`${BASE_URL}/api/voice/tts?` + new URLSearchParams({ text, t: Date.now().toString() }))
-      audioRef.current = audio
-      audioTextRef.current = text
-      audio.onended = () => stopPlayback()
-      audio.onloadedmetadata = () => {
-        const dur = audio.duration || 0
-        const finite = Number.isFinite(dur) && dur > 0
-        setIndeterminate(!finite)
-      }
-      audio.onplay = () => {
-        setPlaying(true)
-        onLock?.()
-        rafRef.current = requestAnimationFrame(tick)
-      }
-      audio.onpause = () => setPlaying(false)
-      await audio.play()
-    } finally {
-      setLoading(false)
+      if (data?.tts) {
+        audio = await requestTTS(text, controller.signal)
+        if (controller.signal.aborted) { URL.revokeObjectURL(audio.src); return }
+        audio.onended = () => finish()
+        audio.onerror = failed
+        audio.ontimeupdate = () => {
+          if (audio?.duration) setProgress(100 * audio.currentTime / audio.duration)
+        }
+        await audio.play()
+      } else if (voice) {
+        utterance = new SpeechSynthesisUtterance(text)
+        utterance.voice = voice
+        utterance.lang = voice.lang
+        utterance.onend = () => finish()
+        utterance.onerror = failed
+        utterance.onboundary = event => setProgress(100 * event.charIndex / text.length)
+        window.speechSynthesis.speak(utterance)
+      } else failed()
+    } catch (err) {
+      finish(err instanceof Error ? err.message : 'Playback failed.')
     }
   }
 
-  return (
-    <div className="w-full rounded-md border border-slate-200 bg-white p-3">
-      <div className="flex items-center gap-3">
-        <button onClick={handleClick} disabled={!!uiLocked && !playing} className="rounded-full bg-slate-900 text-white w-9 h-9 flex items-center justify-center disabled:opacity-50">
-          {loading ? (
-            <span className="animate-pulse">···</span>
-          ) : playing ? (
-            <span>⏹</span>
-          ) : (
-            <span>▶</span>
-          )}
-        </button>
-        <div className="flex-1">
-          <div className="text-sm text-slate-700">{label || 'Audio playback'}</div>
-          {indeterminate && playing ? (
-            <div className="mt-2 h-2 w-full overflow-hidden rounded bg-slate-100">
-              <div className="h-2 w-full animate-pulse bg-emerald-400" />
-            </div>
-          ) : (
-            <div className="mt-2 h-2 w-full overflow-hidden rounded bg-slate-100">
-              <div className="h-2 bg-emerald-500 transition-all" style={{ width: `${progress}%` }} />
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
+  return <div className="space-y-2 rounded-md border border-line p-3">
+    <button type="button" onClick={handleClick} disabled={!!uiLocked && !playing}
+      className="text-sm font-medium text-body disabled:opacity-50">
+      {playing ? 'Stop playback' : (label || 'Read aloud')} &middot; {data?.tts ? 'ElevenLabs' : 'On device'}
+    </button>
+    {playing && <progress className="block h-1 w-full" max="100" value={progress || undefined} aria-label="Playback" />}
+    {error && <p role="alert" className="text-sm text-danger">{error}</p>}
+  </div>
 }
-
-

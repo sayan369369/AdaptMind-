@@ -1,0 +1,10 @@
+
+**/.env*
+**/.private
+**/.venv
+**/__pycache__
+**/node_modules
+**/.npm-cache
+frontend/dist
+.git
+reports

@@ -473,7 +473,7 @@ def _specs() -> List[PiiSpec]:
     ]
 
 
-def test_pii_redaction_evaluation():
+def test_pii_redaction_evaluation(tmp_path):
     sanitize_for_llm = _safe_import_sanitizer()
     rng = random.Random(1337)
 
@@ -519,7 +519,7 @@ def test_pii_redaction_evaluation():
         for key in overall:
             overall[key] += counts[key]
 
-    csv_path = Path(__file__).resolve().parent / "pii_redaction_scenarios.csv"
+    csv_path = tmp_path / "pii_redaction_scenarios.csv"
     _write_csv(csv_rows, csv_path)
 
     _print_report(results)

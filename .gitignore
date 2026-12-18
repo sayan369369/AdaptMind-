@@ -34,3 +34,13 @@ reports/
 
 .venv/
 env311/
+
+.private/
+.pytest_cache/
+errors/
+.env.*
+!.env.example
+
+.npm-cache/
+
+.streamlit/secrets.toml

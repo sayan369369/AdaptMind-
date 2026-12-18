@@ -1,15 +1,15 @@
 from __future__ import annotations
 
-import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict
 
 from dotenv import load_dotenv
-import contextvars
-from langchain_openai import ChatOpenAI
-from pydantic import ValidationError
+from backend.llm.adapters import failure_category
+from backend.llm.config import ConfigurationError
+from backend.llm.factory import get_llm as create_llm
 
 from backend.agent_core.utils.bmi import is_bmi_below_normal
 from backend.agent_core.utils.extract_question_answer_pair import extract_question_answer_pair
@@ -34,89 +34,41 @@ from .models import (
 
 from backend.agent_core.utils.red_flag import detect_red_flag
 
-# ------------------------------ LLM instances (lazy loading) ------------------------------ #
-_llm_cache = {}
-_evaluator_llm_cache = {}
-_structured_llm_cache = {}
-_diagnosis_llm_cache = {}
-_patient_llm_cache = {}
-
-# Context variable to enable per-session API keys
-session_openai_api_key: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "session_openai_api_key", default= ""
-)
-
-
+# Resolve configuration at invocation time; no provider-specific globals.
 def get_llm():
-    api_key = session_openai_api_key.get()
-    key = api_key or "__default__"
-    if key not in _llm_cache:
-        _llm_cache[key] = ChatOpenAI(model="gpt-4o-mini", temperature=0.1, api_key=api_key)
-    return _llm_cache[key]
+    return create_llm("questioner")
 
 
 def get_evaluator_llm():
-    api_key = session_openai_api_key.get()
-    key = api_key or "__default__"
-    if key not in _evaluator_llm_cache:
-        _evaluator_llm_cache[key] = ChatOpenAI(model="gpt-5-mini", reasoning_effort="low", api_key=api_key)
-    return _evaluator_llm_cache[key]
+    return create_llm("evaluator")
 
 
 def get_structured_llm():
-    api_key = session_openai_api_key.get()
-    key = api_key or "__default__"
-    if key not in _structured_llm_cache:
-        _structured_llm_cache[key] = get_evaluator_llm().with_structured_output(ClassificationResult)
-    return _structured_llm_cache[key]
+    return get_evaluator_llm().with_structured_output(ClassificationResult)
 
 
 def get_diagnosis_llm():
-    api_key = session_openai_api_key.get()
-    key = api_key or "__default__"
-    if key not in _diagnosis_llm_cache:
-        _diagnosis_llm_cache[key] = ChatOpenAI(
-            model="gpt-5-mini", reasoning_effort="medium", api_key=api_key
-        ).with_structured_output(DiagnosisResult)
-    return _diagnosis_llm_cache[key]
+    return create_llm("diagnoser").with_structured_output(DiagnosisResult)
 
 
 def get_patient_llm():
-    api_key = session_openai_api_key.get()
-    key = api_key or "__default__"
-    if key not in _patient_llm_cache:
-        _patient_llm_cache[key] = ChatOpenAI(model="gpt-4o-mini", temperature=0.9, api_key=api_key)
-    return _patient_llm_cache[key]
-
-
-# Module-level lazy loading - these will call the getter functions
-def _get_module_llm():
-    return get_llm()
-
-
-def _get_module_evaluator_llm():
-    return get_evaluator_llm()
-
-
-def _get_module_structured_llm():
-    return get_structured_llm()
-
-
-def _get_module_diagnosis_llm():
-    return get_diagnosis_llm()
-
-
-def _get_module_patient_llm():
-    return get_patient_llm()
+    return create_llm("patient")
 
 
 # ------------------------------ Global Vars ------------------------------ #
 AUTO_SET_YES_AFTER = 3  # after 3 consecutive clarifies, the 4th auto-yes
-VALID_LABELS = ["yes", "no", "rephrase needed", "explain request", "valid_quantity",
-                "valid_response"]  # valid labels from evaluator
 
 
 # -------------------------------- Nodes ------------------------------------ #
+def _present_question(text: str, original: str) -> str:
+    """Keep display, speech and history in sync without reconstructing private text."""
+    plain = re.sub(r"(\*{1,3}|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text).strip()
+    if not plain or re.search(r"\[[A-Z0-9_>]+_REDACTED\]", plain, re.IGNORECASE):
+        # Use only the questionnaire, never a raw answer or a guessed medication.
+        return original
+    return plain
+
+
 def questioner_node(state: InterviewState) -> Dict[str, Any]:
     """questioner node that presents questions, then collects user reply."""
     print("enter questioner")
@@ -146,14 +98,14 @@ def questioner_node(state: InterviewState) -> Dict[str, Any]:
     if len(state.evaluator_results) > 0:
         if state.evaluator_results[-1] == "explain request":
             updates["conversation_log"] = [_log_entry(state)]
-            patient_response = sanitize_for_llm(state.messages[-1].content)
+            patient_response = sanitize_for_llm(state.messages[-2].content) if len(state.messages) >= 2 else ""
             sys_msg = SystemMessage(
                 EXPLAIN_PROMPT.format(response=patient_response, current_question=current_question.prompt))
         elif state.evaluator_results[-1] == "rephrase needed":
             updates["conversation_log"] = [_log_entry(state)]
             # Generate specific clarification using LLM based on patient's unclear response
-            patient_response = sanitize_for_llm(state.messages[-1].content)
-            evaluator_reasoning = sanitize_for_llm(state.messages[-2].content) if len(
+            patient_response = sanitize_for_llm(state.messages[-2].content) if len(state.messages) >= 2 else ""
+            evaluator_reasoning = sanitize_for_llm(state.messages[-1].content) if len(
                 state.messages) >= 2 else "Response was unclear"
 
             clarification_prompt = CLARIFICATION_PROMPT.format(
@@ -163,12 +115,16 @@ def questioner_node(state: InterviewState) -> Dict[str, Any]:
             )
             sys_msg = SystemMessage(content=clarification_prompt)
 
-    msgs = [sys_msg]
+    msgs = [SystemMessage(content=sys_msg.content + (
+        "\nUse plain text without Markdown. Do not include redaction markers or guess hidden details."
+    ))]
 
     # 2. Invoke LLM to get the next question
     response = get_llm().invoke(msgs)
+    response = response.model_copy(update={"content": _present_question(response.content, current_question.prompt)})
     print('\n\n' + 15 * '--' + f" Start of question {state.current_question_id}" + 15 * '--')
-    print(response.content)  # show question to user
+    if not getattr(state, "web_session", False):
+        print(response.content)
 
     # 3. Immediately read the user's answer
     updates['messages'] = [response]
@@ -198,7 +154,6 @@ def patient_node(state: InterviewState):
                 print("Transcribing audio...")
                 transcribed_text = transcribe_audio_file(user_input)
                 if transcribed_text:
-                    print(f"Transcribed: {transcribed_text}")
                     result = HumanMessage(content=transcribed_text)
                 else:
                     fallback_text = input("Transcription failed. Please type your response: ").strip()
@@ -215,7 +170,6 @@ def patient_node(state: InterviewState):
         )
 
         result = get_patient_llm().invoke([sys_msg, patient_prompt])
-        print(f"agent response: {result.content}")
         result = HumanMessage(content=result.content)
     print(15 * '--' + f" End of question {state.current_question_id}" + 15 * '--' + '\n\n')
     return {'messages': [result]}
@@ -223,9 +177,8 @@ def patient_node(state: InterviewState):
 
 def _clarify_streak(evaluator_results: list[Any], last_result) -> bool:
     clarify_label = "rephrase needed"
-    results = evaluator_results
-    results.append(last_result)
-    if len(evaluator_results) >= AUTO_SET_YES_AFTER and all(r == clarify_label for r in results[-AUTO_SET_YES_AFTER:]):
+    results = [*evaluator_results, last_result]
+    if len(results) >= AUTO_SET_YES_AFTER and all(r == clarify_label for r in results[-AUTO_SET_YES_AFTER:]):
         return True
     else:
         return False
@@ -233,6 +186,43 @@ def _clarify_streak(evaluator_results: list[Any], last_result) -> bool:
 def should_collect_input(state: InterviewState) -> str:
     q = state.module_loader.get_question(state.current_question_id)
     return "patient" if getattr(q, "responseType", "").lower() != "info" else "navigator"
+
+def _safety_failure_message(error):
+    category = failure_category(error)
+    if isinstance(error, ConfigurationError):
+        detail = "Check the Red Flag Detector configuration."
+    elif category == "http_413":
+        detail = "The provider rejected the request size (HTTP 413). Check the safety model's token limits."
+    elif category == "http_429":
+        detail = "The safety provider rate limit was reached (HTTP 429)."
+    elif category.startswith("http_"):
+        detail = f"The safety provider returned HTTP {category[5:]}."
+    elif category == "truncated_output":
+        detail = "The provider cut off the safety response at a token limit. Check maximum output tokens and model context limits."
+    elif category == "invalid_output":
+        detail = "The safety model did not return a valid structured decision."
+    elif category == "provider_error":
+        detail = "The safety provider request failed."
+    else:
+        detail = "The safety check could not be completed."
+    return f"{detail} Safety status is unknown. A clinician must review this session."
+
+
+def safety_halt(state, reason=None, sanitized_answer="[withheld]", *, error=None):
+    label = "human_review" if reason is None else "red_flag"
+    message = reason or _safety_failure_message(error)
+    entry = {
+        "question_id": state.current_question_id,
+        "ai_question": state.messages[-2].content if len(state.messages) >= 2 else "",
+        "patient_response": sanitized_answer,
+        "classification": label,
+        "reasoning": message,
+        "timestamp": datetime.now().isoformat(),
+        "exchange_type": "safety",
+    }
+    return {"messages": [AIMessage(content=message)], "conversation_log": [entry],
+            "evaluator_results": [label], "human_review_required": True}
+
 
 def evaluator_node(state: InterviewState) -> Dict[str, Any]:
     # assume the loop-driver put the user's message in state.messages[-1]
@@ -242,23 +232,24 @@ def evaluator_node(state: InterviewState) -> Dict[str, Any]:
     patient_last_answer = state.messages[-1]
 
     response_text = patient_last_answer.content.strip().lower()
-    response_type = state.module_loader.get_question(state.current_question_id).responseType
+    response_type = getattr(last_question, "responseType", "yes_no")
+    if response_type == "desctiptive":
+        response_type = "descriptive"
+    if response_type == "choice" and getattr(last_question, "options", "") == "yes_no":
+        response_type = "yes_no"
     # Create sanitized version for LLM and output, but keep original for logic
-    sanitized_response = sanitize_for_llm(patient_last_answer.content)
+    try:
+        sanitized_response = sanitize_for_llm(patient_last_answer.content)
+        safety_flag, safety_reason = detect_red_flag(sanitized_response)
+    except Exception as exc:
+        return safety_halt(state, error=exc)
 
-    print(f"original response: {response_text}")
-    print(f"sanitized response: {sanitized_response}")
-
-    if not state.patient_agent and (state.red_flag and detect_red_flag(response_text)[0]):
-        print("Direct classification: RED FLAG")
-        label = "red_flag"
-        reasoning = f"Red flag detected: '{sanitized_response}'"
-    elif response_text == "yes" and response_type == "yes_no":
-        print("Direct classification: YES (no LLM call needed)")
+    if safety_flag:
+        return safety_halt(state, safety_reason, sanitized_response)
+    if response_text == "yes" and response_type == "yes_no":
         label = "yes"
         reasoning = f"Patient gave a clear affirmative response: '{sanitized_response}'"
     elif response_text == "no" and response_type == "yes_no":
-        print("Direct classification: NO (no LLM call needed)")
         label = "no"
         reasoning = f"Patient gave a clear negative response: '{sanitized_response}'"
     else:
@@ -270,17 +261,17 @@ def evaluator_node(state: InterviewState) -> Dict[str, Any]:
         resp = get_structured_llm().invoke([SystemMessage(content=prompt)])
 
         # Access Pydantic model attributes directly
-        print(f"reason behind the decision: {resp.reasoning}")
-        print(f"decision: {resp.classification}")
 
         label = str(resp.classification)
         reasoning = str(resp.reasoning)
 
-        if label not in VALID_LABELS:
+        if label == "need more clarification":
             label = "rephrase needed"
+        elif label != "explain request" and label not in last_question.next:
+            from backend.llm.adapters import OutputValidationError
+            raise OutputValidationError("Evaluator returned a classification incompatible with this question type")
 
     if _clarify_streak(evaluator_results=state.evaluator_results, last_result=label):
-        print("Direct classification after 3 round of clarification: YES")
         label = "yes"
         reasoning = f"Patient prompted a vague answer after three rounds of clarification :" \
                     f" '{sanitized_response}'"
@@ -293,10 +284,16 @@ def evaluator_node(state: InterviewState) -> Dict[str, Any]:
 
 
 def should_clarify(state: InterviewState) -> str:
+    if state.evaluator_results[-1] in ("red_flag", "human_review"):
+        return "halt"
     return "clarify" if state.evaluator_results[-1] in ["rephrase needed", "explain request"] else "continue"
 
 
 def _log_entry(state: InterviewState) -> Dict[str, Any]:
+    if state.evaluator_results[-1] == "default":
+        return {"question_id": state.current_question_id, "ai_question": state.messages[-1].content,
+                "patient_response": "", "classification": "default", "reasoning": "",
+                "timestamp": datetime.now().isoformat(), "exchange_type": "info"}
     # Determine if this is a clarification based on previous evaluator results
     exchange_type = "clarification" if len(state.evaluator_results) > 1 and state.evaluator_results[-2] in [
         "rephrase needed", "explain request"] else "initial"
@@ -304,7 +301,7 @@ def _log_entry(state: InterviewState) -> Dict[str, Any]:
     return {
         "question_id": state.current_question_id,
         "ai_question": state.messages[-3].content if len(state.messages) >= 3 else "",  # The AI question
-        "patient_response": state.messages[-2].content,
+        "patient_response": sanitize_for_llm(state.messages[-2].content) if len(state.messages) >= 2 else "",
         "classification": state.evaluator_results[-1],
         "reasoning": state.messages[-1].content,
         "timestamp": datetime.now().isoformat(),
@@ -313,6 +310,8 @@ def _log_entry(state: InterviewState) -> Dict[str, Any]:
 
 
 def navigator_node(state: InterviewState) -> Dict[str, Any]:
+    if state.evaluator_results and state.evaluator_results[-1] in ("red_flag", "human_review"):
+        return {"human_review_required": True}
     updates: Dict[str, Any] = {"conversation_log": [_log_entry(state)]}
 
     qid = state.current_question_id
@@ -326,12 +325,18 @@ def navigator_node(state: InterviewState) -> Dict[str, Any]:
         updates["ready_for_diagnosis"] = True
     else:
         updates["current_question_id"] = next_qid
-        state.question_path.append(next_qid)
+        if next_qid is None:
+            raise ValueError("Module has no branch for the evaluated response")
+        updates["question_path"] = [*state.question_path, next_qid]
 
     return updates
 
 
 def should_diagnose(state: InterviewState) -> str:
+    if getattr(state, "human_review_required", False) or state.module_completed:
+        return "end"
+    if state.ready_for_diagnosis:
+        return "diagnose"
     if state.current_question_id == "L2":
         return "continue" if is_bmi_below_normal(state) else "diagnose"
     if state.current_question_id.startswith('H'):
@@ -344,6 +349,8 @@ def should_diagnose(state: InterviewState) -> str:
 
 def diagnoser_node(state: InterviewState):
     """analyses the conversation log and gives a diagnosis based on the criteria"""
+    if getattr(state, "human_review_required", False) or (state.evaluator_results and state.evaluator_results[-1] in ("red_flag", "human_review")):
+        raise RuntimeError("Screening halted; human review required")
     print("enter diagnose node")
     criteria = state.module_loader.diagnostic_criteria
 
@@ -368,8 +375,7 @@ def diagnoser_node(state: InterviewState):
 
     summary = "\n".join(f"{qid}: {ans}" for qid, ans in sorted(patient_responses.items()))
 
-    api_key = session_openai_api_key.get()
-    llm = ChatOpenAI(model="gpt-4.1-mini", temperature=0.1, api_key=api_key)
+    llm = create_llm("diagnoser").with_structured_output(CriteriaGroupResult)
     result = {}
 
     for group_name, rule_list in criteria_groups.items():
@@ -405,27 +411,7 @@ def diagnoser_node(state: InterviewState):
                 module_id=module_id
             )
 
-        response = llm.invoke([HumanMessage(content=prompt)])
-        content = response.content.strip()
-
-        # remove Markdown code block formatting
-        if content.startswith("```json"):
-            content = content.removeprefix("```json").removesuffix("```").strip()
-
-        print(f"LLM JSON output for group '{group_name}':\n{content}\n{'-' * 40}")
-
-        try:
-            data = json.loads(content)
-            group_result = CriteriaGroupResult.model_validate(data)
-        except (json.JSONDecodeError, ValidationError) as e:
-            # Ensure the errors directory exists
-            os.makedirs("errors", exist_ok=True)
-
-            # Save the raw LLM output
-            error_path = f"errors/group_{group_name}_raw.txt"
-            with open(error_path, "w", encoding="utf-8") as f:
-                f.write(content)
-            raise ValueError(f"Failed to parse LLM JSON output for group '{group_name}': {e}\nRaw output:\n{content}")
+        group_result = llm.invoke([HumanMessage(content=prompt)])
 
         result[group_name] = group_result.model_dump()
 

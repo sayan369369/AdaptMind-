@@ -2,13 +2,11 @@ import pandas as pd
 import numpy as np
 from sklearn.cluster import KMeans
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sentence_transformers import SentenceTransformer
 from sklearn.metrics import silhouette_score
 import matplotlib.pyplot as plt
 import seaborn as sns
-from langchain_openai import ChatOpenAI
-from langchain.prompts import PromptTemplate
-from langchain.chains import LLMChain
+from backend.llm.factory import get_llm, AgentLLM
+from langchain_core.prompts import PromptTemplate
 import os
 from dotenv import load_dotenv
 import time
@@ -24,15 +22,23 @@ load_dotenv(dotenv_path=env_path)
 
 
 
+from pydantic import BaseModel, Field
+
+
+class ConversationClassification(BaseModel):
+    is_depression_related: bool
+    confidence: float = Field(ge=0, le=1)
+    key_indicators: list[str]
+
+
 class ConversationClusterer:
-    def __init__(self, csv_file_path, text_column='input', openai_api_key=None):
+    def __init__(self, csv_file_path, text_column='input'):
         """
         Initialize the conversation clusterer with LLM-based depression classification
 
         Args:
             csv_file_path (str): Path to the CSV file
             text_column (str): Name of the text column
-            openai_api_key (str): OpenAI API key for LLM classification
         """
         self.csv_file_path = csv_file_path
         self.text_column = text_column
@@ -41,12 +47,6 @@ class ConversationClusterer:
         self.kmeans = None
         self.clusters = None
 
-        # Set up LLM for depression classification
-        if openai_api_key:
-            os.environ["OPENAI_API_KEY"] = openai_api_key
-        elif not os.getenv("OPENAI_API_KEY"):
-            raise ValueError("OPENAI_API_KEY not found. Please set it in .env or pass as argument.")
-
         self.llm = None
         self.depression_chain = None
         self.setup_depression_classifier()
@@ -54,11 +54,7 @@ class ConversationClusterer:
     def setup_depression_classifier(self):
         """Set up the LLM chain for depression classification"""
         try:
-            # Initialize the LLM (using GPT-3.5-turbo for cost efficiency)
-            self.llm = ChatOpenAI(
-                model_name="gpt-4o-mini",
-                temperature=0,  # Low temperature for consistent classification
-            )
+            self.llm = get_llm("evaluator")
 
             # Create the prompt template for depression classification
             depression_prompt = PromptTemplate(
@@ -88,16 +84,13 @@ Do not include any explanation or additional text.
             )
 
             # Create the LLM chain
-            self.depression_chain = LLMChain(
-                llm=self.llm,
-                prompt=depression_prompt
-            )
+            self.depression_chain = depression_prompt | self.llm.with_structured_output(ConversationClassification)
 
             print("Depression classifier LLM chain set up successfully")
 
         except Exception as e:
             print(f"Error setting up LLM: {e}")
-            print("Please ensure you have set your OpenAI API key")
+            print("Check the evaluator provider configuration")
 
     def load_data(self):
         try:
@@ -122,39 +115,19 @@ Do not include any explanation or additional text.
             return False
 
 
-    def create_embeddings(self, method='sentence_transformer'):
+    def create_embeddings(self, method='tfidf'):
         """
         Create embeddings for the sentences
 
         Args:
-            method (str): 'sentence_transformer' or 'tfidf'
+            method (str): 'tfidf' (CPU only)
         """
         print(f"Creating embeddings using {method}...")
 
-        if method == 'sentence_transformer':
-            # Prepare clean text list
-            text_list = self.df[self.text_column].tolist()
-
-            # Additional cleaning - ensure all items are strings and not empty
-            clean_texts = []
-            for text in text_list:
-                if isinstance(text, str) and text.strip():
-                    clean_texts.append(text.strip())
-                else:
-                    clean_texts.append("empty text")  # Replace problematic entries
-
-            print(f"Processing {len(clean_texts)} clean text entries...")
-
-            # Using sentence transformer for better semantic understanding
-            model = SentenceTransformer('all-MiniLM-L6-v2')  # Lightweight model
-            self.embeddings = model.encode(clean_texts, show_progress_bar=True)
-
-        elif method == 'tfidf':
-            # Alternative: TF-IDF vectors
-            vectorizer = TfidfVectorizer(max_features=1000,
-                                         stop_words='english',
-                                         ngram_range=(1, 2))
-            self.embeddings = vectorizer.fit_transform(self.df[self.text_column]).toarray()
+        if method != 'tfidf':
+            raise ValueError("Only CPU TF-IDF is supported; no model downloads are performed")
+        vectorizer = TfidfVectorizer(max_features=1000, stop_words='english', ngram_range=(1, 2))
+        self.embeddings = vectorizer.fit_transform(self.df[self.text_column]).toarray()
 
         print(f"Created embeddings with shape: {self.embeddings.shape}")
 
@@ -219,65 +192,14 @@ Do not include any explanation or additional text.
             print(f"Saved cluster map to {map_out_path}")
 
         self.analyze_clusters()
-    def classify_single_conversation_llm(self, conversation_text: str, max_retries: int = 3) -> Dict:
-        """
-        Classify a single conversation using LLM
-
-        Args:
-            conversation_text (str): The conversation text to classify
-            max_retries (int): Maximum number of retries for API calls
-
-        Returns:
-            Dict: Classification results
-        """
+    def classify_single_conversation_llm(self, conversation_text: str) -> Dict:
+        """Validate the response and use the central transport retry policy."""
         if not self.depression_chain:
-            return {
-                'is_depression_related': False,
-                'confidence': 0.0,
-                'key_indicators': [],
-                'error': 'LLM chain not initialized'
-            }
-
-        # Truncate very long conversations to avoid token limits
-        max_chars = 3000
-        if len(conversation_text) > max_chars:
-            conversation_text = conversation_text[:max_chars] + "..."
-
-        for attempt in range(max_retries):
-            try:
-                # Call the LLM chain
-                response = self.depression_chain.run(conversation_text=conversation_text)
-
-                # Parse the JSON response
-                try:
-                    result = json.loads(response.strip())
-                    return {
-                        'is_depression_related': result.get('is_depression_related', False),
-                        'confidence': result.get('confidence', 0.0),
-                        'key_indicators': result.get('key_indicators', []),
-                        'raw_response': response
-                    }
-                except json.JSONDecodeError:
-                    # Fallback parsing if JSON is malformed
-                    is_depression = 'true' in response.lower()
-                    return {
-                        'is_depression_related': is_depression,
-                        'confidence': 0.5,
-                        'key_indicators': [],
-                        'raw_response': response
-                    }
-
-            except Exception as e:
-                print(f"Attempt {attempt + 1} failed: {e}")
-                if attempt < max_retries - 1:
-                    time.sleep(1)  # Wait before retry
-                else:
-                    return {
-                        'is_depression_related': False,
-                        'confidence': 0.0,
-                        'key_indicators': [],
-                        'error': str(e)
-                    }
+            raise RuntimeError("LLM chain not initialized")
+        if len(conversation_text) > 3000:
+            conversation_text = conversation_text[:3000] + "..."
+        result = self.depression_chain.invoke({"conversation_text": conversation_text})
+        return {**result.model_dump(), "raw_response": result.model_dump_json()}
 
     def classify_all_conversations_depression(self, batch_size: int = 10):
         if 'conversation_id' not in self.df.columns:
@@ -458,7 +380,7 @@ Do not include any explanation or additional text.
 
 # Usage example
 def main():
-    # Initialize clusterer (will automatically load API key from .env file)
+    # Inference uses the configured evaluator.
     clusterer = ConversationClusterer('./sentences.csv')
 
     # Load data
@@ -466,7 +388,7 @@ def main():
         return
 
     # Create embeddings
-    clusterer.create_embeddings(method='sentence_transformer')
+    clusterer.create_embeddings(method='tfidf')
 
     # Cluster into conversations
     clusterer.cluster_conversations(n_clusters=378)

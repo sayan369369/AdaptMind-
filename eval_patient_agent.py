@@ -7,9 +7,9 @@ import pandas as pd
 
 # Paths
 MODULE_FILE_NAME = "patients_with_system_prompts_module_A"
-patients_file = "./interview_agent/prompts/" + MODULE_FILE_NAME + ".json"
+patients_file = "./backend/agent_core/interview_agent/prompts/" + MODULE_FILE_NAME + ".json"
 results_dir = "./patient_agent_results/" + MODULE_FILE_NAME
-output_csv = results_dir + "/predictions_gpt-4o-mini.csv"
+output_csv = results_dir + "/predictions.csv"
 
 # Load patients data
 with open(patients_file, "r", encoding="utf-8") as f:
@@ -91,6 +91,8 @@ else:
                 data = json.load(f)
 
             prediction_bool = data.get(key, {}).get("diagnosis", None)
+            if not isinstance(prediction_bool, bool):
+                raise ValueError(f"Missing required diagnosis group {key} in case {file_id}")
             prediction = "true" if prediction_bool is True else "false"
             label = id_to_label.get(file_id, "")
 

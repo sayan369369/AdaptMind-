@@ -1,3 +1,4 @@
+from backend.llm.research import prediction_file
 """
 Compare single-LLM baseline predictions against the multi-agent system
 for a given module.
@@ -180,8 +181,8 @@ def main():
         print(f"Deleted existing combined CSV: {COMBINED_CSV}")
 
     # Paths
-    baseline_csv  = f"./baselines/module_{letter}/predictions_single_llm_gpt-4o-mini.csv"
-    multiagent_csv = f"./patient_agent_results/patients_with_system_prompts_module_{letter}/predictions_gpt-4o-mini.csv"
+    baseline_csv  = prediction_file(f"./baselines/module_{letter}/predictions_single_llm.csv")
+    multiagent_csv = prediction_file(f"./patient_agent_results/patients_with_system_prompts_module_{letter}/predictions.csv")
     patients_json  = f"./backend/agent_core/interview_agent/prompts/patients_with_system_prompts_module_{letter}.json"
     module_json    = f"./modules/module_{letter.lower()}.json"
 

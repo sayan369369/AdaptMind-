@@ -7,7 +7,7 @@ type QuestionCardProps = {
 
 export default function QuestionCard({ question, loading }: QuestionCardProps) {
   return (
-    <div className="rounded-md border border-slate-200 bg-white p-4 min-h-24">
+    <div className="min-h-24 rounded-lg border border-line bg-subtle p-4 leading-relaxed">
       {loading ? (
         <div className="space-y-2">
           <Skeleton className="h-4" />
@@ -15,7 +15,7 @@ export default function QuestionCard({ question, loading }: QuestionCardProps) {
           <Skeleton className="h-4 w-1/3" />
         </div>
       ) : (
-        <div className="whitespace-pre-wrap text-slate-900">{question}</div>
+        <div className="whitespace-pre-wrap text-ink">{question}</div>
       )}
     </div>
   )

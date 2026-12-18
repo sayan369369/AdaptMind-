@@ -1,0 +1,2 @@
+# Optional remote persistence. Cloud speech uses the backend's HTTP client.
+upstash-redis>=1,<2

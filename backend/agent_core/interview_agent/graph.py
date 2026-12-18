@@ -33,10 +33,10 @@ def build_graph(loader: ModuleLoader, visualize: bool = False):
     sg.add_edge("patient", "evaluator")
 
     sg.add_conditional_edges("evaluator", should_clarify,
-                             {"clarify": "questioner", "continue": "navigator"})
+                             {"clarify": "questioner", "continue": "navigator", "halt": END})
 
     sg.add_conditional_edges("navigator", should_diagnose,
-                             {"continue": "questioner", "diagnose": "diagnoser"})
+                             {"continue": "questioner", "diagnose": "diagnoser", "end": END})
 
     sg.add_edge("diagnoser", END)
 

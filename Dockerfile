@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Python deps (use backend requirements for API)
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --upgrade pip && pip install -r backend/requirements.txt
+RUN python -m spacy download en_core_web_sm
 
 # App code
 COPY backend ./backend

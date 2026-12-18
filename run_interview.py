@@ -24,7 +24,7 @@ def main():
     PATIENT_AGENT = args.patient_agent.lower() == "true"
 
     module_file = None
-    available_modules = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "mb", "n", "o", "p", "x"]
+    available_modules = sorted(p.stem.removeprefix("module_") for p in Path("modules").glob("module_*.json"))
 
     print(
         "\nWelcome to the structured neuropyschiatric interview agent. I will guide you through a series of brief questions to assess your "
@@ -35,7 +35,7 @@ def main():
     module_file = input()
 
     while True:
-        if len(module_file) == 1 and module_file.isalpha() and module_file.lower() in available_modules:
+        if module_file.lower() in available_modules:
             module_file = f"modules/module_{module_file.lower()}.json"
             break
         else:
@@ -58,7 +58,7 @@ def main():
     print("=" * 50)
 
     try:
-        from interview_agent.cli import run
+        from backend.agent_core.interview_agent.cli import run
         sys.argv = ["run_interview.py", module_file]
         run(patient_agent=PATIENT_AGENT)
     except KeyboardInterrupt:
@@ -67,6 +67,7 @@ def main():
         print(f"\nError: {e}")
         import traceback
         traceback.print_exc()
+        sys.exit(1)
 
 
 if __name__ == "__main__":

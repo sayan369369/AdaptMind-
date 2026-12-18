@@ -1,16 +1,18 @@
 import json, csv
 from pathlib import Path
 from langgraph.graph import StateGraph
-from interview_agent.models import ModuleLoader, _add_log
+from backend.agent_core.interview_agent.models import ModuleLoader, _add_log
 from langchain_core.messages import SystemMessage, HumanMessage
-from interview_agent.cli import _load_key
+from backend.agent_core.interview_agent.cli import _load_key
 from typing import Any, Dict, List, Literal, Optional, Sequence, Union, Annotated
 from langgraph.constants import START, END
 import operator
 
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
-from interview_agent.nodes import (
+from backend.llm.config import mock_enabled
+from backend.agent_core.interview_agent.nodes import (
+    should_collect_input,
     evaluator_node,
     questioner_node,
     should_clarify,
@@ -19,7 +21,7 @@ from interview_agent.nodes import (
     diagnoser_node,
 )
 
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm, AgentLLM
 
 PATIENT_USER_PROMPT = """
 The questioner asks: {question}
@@ -33,7 +35,7 @@ with a brief
 clarification if helpful.
 """
 
-patient_llm = ChatOpenAI(model="gpt-4o-mini", temperature=1)
+patient_llm = get_llm("patient")
 FILE_NAME = "patients_with_system_prompts_module_G"
 
 # NEW: Starting ID variable - set this to control which patient to start from
@@ -41,6 +43,7 @@ STARTING_PATIENT_ID = 1
 
 
 class InterviewState(BaseModel):
+    human_review_required: bool = False
     messages: Annotated[Sequence, add_messages] = Field(default_factory=list)
     conversation_log: Annotated[list[dict], _add_log] = Field(default_factory=list)
     module_loader: Any
@@ -71,7 +74,7 @@ def patient_node(state: InterviewState):
         print(f"agent response: {result.content}")
 
     print(15 * '--' + f" End of question {state.current_question_id}" + 15 * '--' + '\n\n')
-    return {'messages': [result]}
+    return {"messages": [HumanMessage(content=getattr(result, "content", result))]}
 
 
 def build_graph(loader: ModuleLoader, visualize: bool = True):
@@ -84,11 +87,11 @@ def build_graph(loader: ModuleLoader, visualize: bool = True):
     sg.add_node("diagnoser", diagnoser_node)
 
     sg.add_edge(START, "questioner")
-    sg.add_edge("questioner", "patient")
+    sg.add_conditional_edges("questioner", should_collect_input, {"patient": "patient", "navigator": "navigator"})
     sg.add_edge("patient", "evaluator")
 
     sg.add_conditional_edges("evaluator", should_clarify,
-                             {"clarify": "questioner", "continue": "navigator"})
+                             {"clarify": "questioner", "continue": "navigator", "halt": END})
 
     sg.add_conditional_edges("navigator", should_diagnose,
                              {"continue": "questioner", "diagnose": "diagnoser", "end": END})
@@ -104,7 +107,7 @@ def run():
     _load_key()
 
     # Load patient data from JSON
-    with open("./interview_agent/prompts/" + FILE_NAME + ".json", "r", encoding="utf-8") as f:
+    with open("./backend/agent_core/interview_agent/prompts/" + FILE_NAME + ".json", "r", encoding="utf-8") as f:
         patients_data = json.load(f)
 
     # Filter patients starting from the specified ID
@@ -143,6 +146,13 @@ def run():
 
         # Save conversation log
         _save_log(result["conversation_log"], run_id)
+        if result.get("human_review_required"):
+            print("Screening halted. Human review required.")
+            if result["evaluator_results"][-1] == "human_review":
+                raise RuntimeError("Safety evaluation failed. Cannot score this run.")
+            continue
+        if not result.get("diagnosis_content"):
+            continue
 
         # Extract and save diagnosis content
         diagnosis_dict = result["diagnosis_content"].root
@@ -152,8 +162,8 @@ def run():
 
 def _save_log(log, run_id):
     # Create main directory
-    base_dir = Path("patient_agent_results")
-    base_dir.mkdir(exist_ok=True)
+    base_dir = Path("reports/mock/patient_agent_results" if mock_enabled() else "patient_agent_results")
+    base_dir.mkdir(parents=True, exist_ok=True)
 
     # Create subdirectory
     sub_dir = base_dir / FILE_NAME
@@ -171,8 +181,8 @@ def _save_log(log, run_id):
 
 def _save_diagnosis(diagnosis_content, run_id):
     # Create main directory
-    base_dir = Path("patient_agent_results")
-    base_dir.mkdir(exist_ok=True)
+    base_dir = Path("reports/mock/patient_agent_results" if mock_enabled() else "patient_agent_results")
+    base_dir.mkdir(parents=True, exist_ok=True)
 
     # Create subdirectory
     sub_dir = base_dir / FILE_NAME

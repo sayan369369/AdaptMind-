@@ -14,7 +14,9 @@ type AnswerFormProps = {
 
 export default function AnswerForm({ responseType, onSubmit, disabled, isSubmitPending, onVoiceStart, onVoiceEnd }: AnswerFormProps) {
   const [answerInput, setAnswerInput] = useState('')
-  const { start, stop, isRecording } = useElevenLabsRealtime({
+  const voice = useElevenLabsRealtime({
+    onStart: onVoiceStart,
+    onEnd: onVoiceEnd,
     onFinal: (t) => setAnswerInput((prev) => (prev ? `${prev} ${t}` : t)),
   })
 
@@ -24,41 +26,33 @@ export default function AnswerForm({ responseType, onSubmit, disabled, isSubmitP
     <div className="space-y-3">
       {canShowQuickYesNo && (
         <div className="grid grid-cols-2 gap-2">
-          <button onClick={() => !disabled && onSubmit('Yes')} className="rounded-md bg-slate-100 px-3 py-2 text-slate-900 transition hover:bg-slate-200 disabled:opacity-50 cursor-pointer" disabled={disabled}>
+          <button onClick={() => !disabled && onSubmit('Yes')} className="rounded-md bg-raised px-3 py-2 text-ink transition hover:bg-track disabled:opacity-50 cursor-pointer" disabled={disabled}>
             Yes
           </button>
-          <button onClick={() => !disabled && onSubmit('No')} className="rounded-md bg-slate-100 px-3 py-2 text-slate-900 transition hover:bg-slate-200 disabled:opacity-50 cursor-pointer" disabled={disabled}>
+          <button onClick={() => !disabled && onSubmit('No')} className="rounded-md bg-raised px-3 py-2 text-ink transition hover:bg-track disabled:opacity-50 cursor-pointer" disabled={disabled}>
             No
           </button>
         </div>
       )}
 
-      <textarea className="min-h-28 w-full rounded-md border border-slate-200 bg-white px-3 py-2 outline-none focus:border-emerald-400 disabled:bg-slate-50" disabled={disabled} value={answerInput} onChange={(e) => setAnswerInput(e.target.value)} placeholder="Your answer" />
-      <VoiceRecordControl
-        recording={isRecording}
-        disabled={disabled}
-        onStart={async () => {
-          if (disabled) return
-          try {
-            await start()
-            onVoiceStart?.()
-          } catch {
-            // no-op
-          }
-        }}
-        onStop={async () => {
-          try {
-            await stop()
-          } finally {
-            onVoiceEnd?.()
-          }
-        }}
-      />
+      <textarea className="min-h-28 w-full rounded-md border border-edge bg-field px-3 py-2 outline-none focus:border-focus disabled:bg-subtle" disabled={disabled} value={answerInput} onChange={(e) => setAnswerInput(e.target.value)} placeholder="Your answer" />
+      {voice.available ? <>
+        <VoiceRecordControl recording={voice.isRecording} disabled={disabled || voice.pending}
+          onStart={voice.start} onStop={voice.stop} />
+        <p className="text-sm text-muted">
+          {voice.useCloud ? 'Recordings are sent to ElevenLabs for transcription.' : 'Dictation runs on this device.'}
+          {' '}Review your answer before submitting.
+        </p>
+      </> : !voice.checking && (
+        <p className="text-sm text-muted">Dictation unavailable. Type your answer or use a quick response if offered.</p>
+      )}
+      {voice.pending && <p role="status">Waiting for microphone or transcript...</p>}
+      {voice.error && <p role="alert" className="text-sm text-danger">{voice.error}</p>}
       <div className="grid grid-cols-2 gap-2">
-        <button onClick={() => setAnswerInput('')} className="rounded-md border border-slate-200 px-3 py-2 text-slate-900 disabled:opacity-50 cursor-pointer" disabled={disabled}>
+        <button onClick={() => setAnswerInput('')} className="rounded-md border border-line px-3 py-2 text-ink disabled:opacity-50 cursor-pointer" disabled={disabled}>
           Cancel / Reset
         </button>
-        <button onClick={() => answerInput.trim() && onSubmit(answerInput.trim())} className="flex items-center justify-center gap-2 rounded-md bg-emerald-600 px-3 py-2 font-medium text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50 cursor-pointer" disabled={disabled || !answerInput.trim()}>
+        <button onClick={() => answerInput.trim() && onSubmit(answerInput.trim())} className="flex items-center justify-center gap-2 rounded-md bg-primary px-3 py-2 font-medium text-on-primary shadow-sm transition hover:bg-primary-hover disabled:opacity-50 cursor-pointer" disabled={disabled || !answerInput.trim()}>
           {isSubmitPending && <Spinner className="h-4 w-4" />} Submit answer
         </button>
       </div>

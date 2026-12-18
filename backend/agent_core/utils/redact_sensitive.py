@@ -2,7 +2,19 @@ import re
 from typing import List, Dict
 import spacy
 
-nlp = spacy.load("en_core_web_sm")
+nlp = None
+
+def _get_nlp():
+    global nlp
+    if nlp is None:
+        try:
+            nlp = spacy.load("en_core_web_sm")
+        except OSError:
+            from backend.llm.config import mock_enabled
+            if not mock_enabled():
+                raise RuntimeError("Privacy NER model missing; install en_core_web_sm before live inference") from None
+            return None  # Synthetic offline mode still applies regex redaction.
+    return nlp
 
 class PIIRedactor:
     def __init__(self):
@@ -17,11 +29,21 @@ class PIIRedactor:
 
         self.medical_patterns = {
             'mrn': r'\b(?:MRN|medical record|patient id)[\s:#]*([A-Z0-9]{6,})\b',
-            'medication': r'\b(?:taking|prescribed|medication|pills?)\s+([A-Z][a-z]+(?:\s+\d+\s*mg)?)\b',
+            # The case-insensitive matcher previously treated "too" and
+            # "accidentally" as drug names in the standard accident question.
+            # Also consume doses when NER has already replaced a drug name.
+            'medication': (
+                r'\b(?:taking\s+(?!too\s+much\b|any\s+(?:drugs|medicines)\b)'
+                r'|medication\s+(?!accidentally\b)|(?:prescribed|pills?)\s+)'
+                r'(?:[a-z]+\b|\[NAME_REDACTED\])(?:\s+\d+(?:\.\d+)?\s*mg\b)?'
+            ),
         }
 
     def redact_names_with_ner(self, text: str, token="[NAME_REDACTED]") -> str:
-        doc = nlp(text)
+        pipeline = _get_nlp()
+        if pipeline is None:
+            return text
+        doc = pipeline(text)
         spans = [(ent.start_char, ent.end_char) for ent in doc.ents if ent.label_ == "PERSON"]
         if not spans:
             return text

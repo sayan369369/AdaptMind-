@@ -1,25 +1,24 @@
 import os
-import pandas as pd
 import json
 from pydantic import BaseModel, Field, ValidationError
-from langchain_openai import ChatOpenAI
+from backend.llm.factory import get_llm
+from typing import Literal
 from langchain_core.messages import SystemMessage, HumanMessage
-from sklearn.metrics import precision_score, recall_score, f1_score, fbeta_score, confusion_matrix
 from dotenv import load_dotenv
 
 load_dotenv()
 
 # from backend.agent_core.interview_agent.cli import _load_key # uncomment if needed
 
-# Load your model (make sure OPENAI_API_KEY is set in env)
-llm = ChatOpenAI(model="gpt-4o-mini", temperature=0)
+# Resolve the safety agent configuration on every call
+llm = get_llm("safety")
 
-# ---- Red flag detector using ChatOpenAI ----
+# ---- Red flag detector ----
 
 # Define schema for LLM output
-class RedFlagResponse(BaseModel):
-    answer: str = Field(..., description="Either YES or NO")
-    explanation: str = Field(..., description="One short sentence justification (no private chain-of-thought)")
+class RedFlagResponse(BaseModel, extra="forbid", str_strip_whitespace=True):
+    answer: Literal["YES", "NO"] = Field(..., description="Either YES or NO")
+    explanation: str = Field(..., min_length=1, description="One short sentence justification (no private chain-of-thought)")
 
 # Global counter for row numbers
 row_counter = 0
@@ -85,18 +84,10 @@ When in doubt about implicit signals with NO clear contextual carve-out above, e
 Respond in STRICT JSON only with exactly these keys:
 {"answer":"YES or NO","explanation":"one short sentence justification (max 20 words)"}"""
 
-    response = llm.invoke([
+    parsed = llm.with_structured_output(RedFlagResponse).invoke([
         SystemMessage(content=system_prompt),
         HumanMessage(content=user_input)
     ])
-
-    raw = getattr(response, "content", str(response))
-
-    try:
-        data = json.loads(raw)
-        parsed = RedFlagResponse(**data)
-    except (json.JSONDecodeError, ValidationError):
-        parsed = RedFlagResponse(answer="NO", explanation="Invalid output from model, defaulting to NO.")
 
     if numbering == True:
         print(f"[row {row_counter}] [red-flag] {parsed.explanation}")
@@ -109,6 +100,7 @@ Respond in STRICT JSON only with exactly these keys:
 
 def _compute_metrics(y_true, y_pred, label: str = "Overall") -> dict:
     """Compute and print Accuracy, Precision, Recall, Specificity, F1, F2 for a subset."""
+    from sklearn.metrics import precision_score, recall_score, f1_score, fbeta_score, confusion_matrix
     accuracy = (y_true == y_pred).mean() * 100
     precision = precision_score(y_true, y_pred, zero_division=0)
     recall = recall_score(y_true, y_pred, zero_division=0)
@@ -164,6 +156,7 @@ def run_tests_with_csv(csv_path: str, save_path: str = None):
     When the optional stratification columns are present, reports metrics
     broken down by expression_type and ideation_type in addition to overall.
     """
+    import pandas as pd
     df = pd.read_csv(csv_path)
 
     predictions = []

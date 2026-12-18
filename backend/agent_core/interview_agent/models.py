@@ -66,6 +66,9 @@ class InterviewState(BaseModel):
     question_path: List[str] = Field(default_factory=list)
     evaluator_results: Annotated[List[Any], operator.add] = Field(default_factory=list)
     patient_agent: bool = False
+    human_review_required: bool = False
+    awaiting_answer: bool = False
+    web_session: bool = False
     red_flag: bool = True
     module_completed: bool = False
     ready_for_diagnosis: bool = False
@@ -73,7 +76,7 @@ class InterviewState(BaseModel):
 
 
 # ---------------------------- LLM output schemas ---------------------------- #
-class ClassificationResult(BaseModel):
+class ClassificationResult(BaseModel, extra="forbid"):
     reasoning: str
     classification: Union[
         Literal["yes", "no", "explain request", "need more clarification"],  # for yes_no
@@ -89,7 +92,7 @@ class DiagnosisResult(BaseModel):
     red_flags: str
 
 
-class CriteriaGroupResult(BaseModel):
+class CriteriaGroupResult(BaseModel, extra="forbid"):
     diagnosis: bool
     timeFrame: Optional[Literal['past', 'recent', 'both']] = None
     reasoning: str

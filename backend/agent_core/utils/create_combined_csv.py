@@ -2,6 +2,7 @@
 import os
 import glob
 import pandas as pd
+from backend.llm.research import prediction_file
 
 # Order matters for global id offsets (90 each)
 MODULES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'L', 'M', 'MB', 'N', 'P']
@@ -10,9 +11,9 @@ MODULES = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'L', 'M', 'MB', 'N'
 BLOCK_INDEX = {m: i for i, m in enumerate(MODULES)}
 
 # Paths
-JSON_TMPL = './interview_agent/prompts/patients_with_system_prompts_module_{mod}.json'
+JSON_TMPL = './backend/agent_core/interview_agent/prompts/patients_with_system_prompts_module_{mod}.json'
 PRED_DIR_TMPL = './patient_agent_results/patients_with_system_prompts_module_{mod}/'
-PRED_FILE_EXACT = "predictions_gpt-4o-mini.csv"  # set to 'predictions_gpt-4o-mini.csv' to force a specific file
+PRED_FILE_EXACT = "predictions.csv"  # set to 'predictions.csv' to force a specific file
 
 OUTPUT_PATH = './patient_agent_results/prediction_combined_all_modules.csv'
 # OUTPUT_PATH = './prediction_combined_all_modules.csv'
@@ -49,7 +50,7 @@ for mod in MODULES:
     # Load predictions file
     pred_dir = PRED_DIR_TMPL.format(mod=mod)
     if PRED_FILE_EXACT:
-        pred_path = os.path.join(pred_dir, PRED_FILE_EXACT)
+        pred_path = prediction_file(os.path.join(pred_dir, PRED_FILE_EXACT))
         pred_files = [pred_path] if os.path.exists(pred_path) else []
     else:
         pred_files = sorted(glob.glob(os.path.join(pred_dir, 'predictions_*.csv')),
