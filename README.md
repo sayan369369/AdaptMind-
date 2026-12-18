@@ -1,48 +1,156 @@
-# Provider-configurable clinical interview research framework
+# AdaptMind
 
-The existing React/FastAPI application, LangGraph workflow, InterviewState, prompts, screening modules, clarification loops, simulation, redaction and reports now share a centralized LLM factory. Each agent can use a different compatible cloud endpoint and model. No model ID or provider endpoint is selected by the application.
+AdaptMind is a research app for structured clinical interviews. Choose a screening module, answer questions as a fictional participant, and review the resulting screening report. A React frontend and FastAPI backend share the interview workflow with LangGraph and the research tools. Each agent can use its own compatible cloud model.
 
-**Use synthetic data only. Screening reports require qualified clinician review. Mock outputs test software behavior and are not clinical assessments or accuracy results.**
+**Start in mock mode.** You can try the full web interface without an API key, GPU, local language model, or Redis account. Mock answers are simulated. Use only fictional data, and have a qualified clinician review screening results.
 
-## Installation
+## Quick start from GitHub
 
-Install Python 3.11 and Node.js 20.19+ (or a compatible newer LTS). No GPU, vendor LLM SDK, local LLM, or Redis account is required for the default setup. Run commands from the repository root.
+You need internet access for the initial downloads. Once installed, the mock interview runs locally. If you already have the project set up, skip to [starting it again](#start-the-app-again).
 
-### Windows PowerShell
+### 1. Get the tools
 
-Virtual environment activation is optional.
+- Install [Python 3.11](https://www.python.org/downloads/). On Windows, enable **Add Python to PATH** in the installer.
+- Install [Node.js](https://nodejs.org/en/download) with npm. Use Node.js 22.12+ in the 22.x series or Node.js 24 LTS.
+- Install [Git](https://git-scm.com/downloads) if you plan to clone the repository. You can also use the ZIP option below.
+
+Open a new PowerShell window on Windows or a terminal on macOS/Linux after installation.
+
+### 2. Get the project
+
+On **this GitHub repository's page**, click **Code** and copy the **HTTPS** URL. Replace `REPOSITORY_URL` in the first command with the URL you copied. The last argument creates a local folder named `AdaptMind` regardless of the repository name.
+
+```sh
+git clone REPOSITORY_URL AdaptMind
+cd AdaptMind
+```
+
+**Without Git:** Choose **Code → Download ZIP**, extract the archive, and open a terminal inside the extracted folder that contains `README.md`, `.env.example`, `backend`, and `frontend`. Skip the two commands above.
+
+### 3. Install and start the web app
+
+Use **only the instructions for your operating system**. Run each line in order and stop if a command fails. The commands use the virtual environment directly, so you can leave it deactivated.
+
+#### Windows PowerShell
+
+Check that Python reports 3.11.x and Node.js matches the version above.
+
+```powershell
+python --version
+node --version
+npm.cmd --version
+```
+
+If Windows points to a different Python version, try `py -3.11 --version`. If that works, use `py -3.11 -m venv .venv` for the first line below.
 
 ```powershell
 python -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-.venv\Scripts\python -m spacy download en_core_web_sm
-.venv\Scripts\python scripts/setup_local.py
+.\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
+.\.venv\Scripts\python.exe scripts\setup_local.py
 cd frontend
 npm.cmd ci
 npm.cmd run build
 cd ..
-.venv\Scripts\python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### Linux and macOS
+#### macOS and Linux
+
+```bash
+python3.11 --version
+node --version
+npm --version
+```
 
 ```bash
 python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-python -m spacy download en_core_web_sm
-python scripts/setup_local.py
+.venv/bin/python -m pip install -r backend/requirements.txt
+.venv/bin/python scripts/setup_local.py
 (cd frontend && npm ci && npm run build)
-python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+.venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 ```
 
-### Sign in
+### 4. Sign in and try a mock interview
 
-Open **http://127.0.0.1:8000**. Read the generated `APP_PASSWORD` in your local `.env` to sign in. The setup script generates an application password and encryption key without printing them or overwriting existing values. It does not generate provider credentials or select a model. `.env` and `.private/` are ignored by Git.
+1. Wait for `Uvicorn running on http://127.0.0.1:8000`. Leave the terminal open. This one server provides both the website and the API.
+2. Open [http://127.0.0.1:8000](http://127.0.0.1:8000) in a browser on the same machine.
+3. In your editor, open the **`.env`** file in the project folder. Copy the value after `APP_PASSWORD=` without any surrounding quotes and paste it into the sign-in form. The setup script creates this file from `.env.example` and generates a unique password and encryption key on your machine.
+4. Confirm that the header says **Offline mock mode**. You can skip **Model Configuration** for this demo.
+5. In **Setup**, select **A - Major Depressive Episode** and click **Start / Reset Interview**. For a short fictional example, choose **No**, review the evaluator decision and click **Next Question**. Repeat for the second question. You should see a **Screening report** after these two answers.
 
-The web app starts in dark mode. Select **Light** or **Dark** in the sign-in screen or app header to switch themes without interrupting an interview. The browser remembers the choice on this site when local storage is available.
+**Keep your settings private.** Everyone who downloads the project generates their own login. Never share or commit `.env`, `.private/`, API keys, or interview records. The repository includes the blank settings template `.env.example`.
 
-The spaCy download is a small CPU named-entity-recognition pipeline used by the original privacy redactor. In mock mode, regex redaction still works if it is absent. **Live inference fails closed until the NER pipeline is installed**. For a backend-only installation use `backend/requirements.txt`. Research tools and Streamlit are in the root requirements file. The optional Redis integration is in `requirements-optional.txt`.
+### Start the app again
+
+Use **Ctrl+C** in the server terminal to stop the app. The default in-memory interview sessions are lost when the server stops. Your saved configuration stays on the machine.
+
+Next time, open a terminal in the project folder and run just the server command.
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+**macOS and Linux**
+
+```bash
+.venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
+Return to [http://127.0.0.1:8000](http://127.0.0.1:8000) and use the same local password.
+
+### Common setup problems
+
+| What happened | What to check |
+| --- | --- |
+| Python, Git, or npm is missing | Reopen the terminal after installing the tools. On Windows, use `npm.cmd` in PowerShell. |
+| A command cannot find `backend`, `scripts`, or `frontend` | Run it from the project folder containing this README. If `scripts/setup_local.py` is missing, check that you downloaded the AdaptMind version of the project. |
+| The browser shows a 404 at `/` | Stop the server, run the frontend install and build commands in step 3, and restart from the project folder. Confirm that `frontend/dist/index.html` exists. |
+| The site won't open or port 8000 is busy | Check the server terminal. If the port is occupied, use `--port 8001` and open `http://127.0.0.1:8001`. |
+| Login fails | Use the password from your local `.env`. If it is missing, rerun the setup script and restart. The script preserves existing values. |
+
+## Optional live models
+
+The mock demo needs no further setup. For cloud inference, use **your own provider account**. Live requests send data to the configured service and may incur charges. Use synthetic examples only.
+
+1. While still in mock mode, open **Model Configuration → Shared defaults**. Choose your provider's protocol, enter its API key, versioned HTTPS base URL and exact model ID, then select **Save configuration**. Leave agent overrides empty to inherit these settings. The app appends the operation path, so omit suffixes such as `/chat/completions`.
+2. Stop the server with **Ctrl+C**. Install the small CPU-based spaCy pipeline used for privacy redaction. Live inference requires it. Mock mode can use regex redaction alone.
+
+   **Windows PowerShell**
+
+   ```powershell
+   .\.venv\Scripts\python.exe -m spacy download en_core_web_sm
+   ```
+
+   **macOS and Linux**
+
+   ```bash
+   .venv/bin/python -m spacy download en_core_web_sm
+   ```
+
+3. In your local `.env`, change `MOCK_LLM=true` to `MOCK_LLM=false`. [Restart the app](#start-the-app-again) and confirm **Live provider mode**.
+4. In **Model Configuration**, select each agent you plan to use, including the **Red Flag Detector**. Authorize the synthetic request and click **Save and test connectivity**. Resolve any errors before starting a new fictional interview. A failed safety check halts screening for human review.
+
+To return to mock mode, set `MOCK_LLM=true` and restart. See [Configure agents](#configure-agents) for individual overrides and structured output settings.
+
+## Development and research setup
+
+The quick start installs the web app dependencies. For Streamlit, research scripts, or the Python test suite, also install the full requirements from the project folder.
+
+**Windows PowerShell**
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+**macOS and Linux**
+
+```bash
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Optional Redis dependencies are in `requirements-optional.txt`. The web app starts in dark mode. You can switch between **Light** and **Dark** on the sign-in screen or in the app header.
 
 For frontend development, run `npm.cmd run dev` in `frontend` (use `npm` on Unix). Vite proxies API, authentication, model configuration, modules and sessions to port 8000. Use `http://localhost:5173` with the default `FRONTEND_ORIGIN`. Do not mix `localhost` and `127.0.0.1` across cross-origin deployments.
 
@@ -110,7 +218,7 @@ An API advertised as "compatible" can still lack a required field or feature. Th
 
 ## Offline and authorized live testing
 
-Keep `MOCK_LLM=true` during development. Only an explicit `false` enables live mode. It suppresses provider requests, model discovery, and optional voice requests even when keys are configured. Mock fixtures cover all core agents, including the BMI helper. They deliberately cannot assess clinical accuracy or reproduce patient personas. Unknown research-specific output schemas fail explicitly if no mock fixture exists.
+Keep `MOCK_LLM=true` during development. Mock mode blocks cloud inference, model discovery and cloud voice requests even when keys are configured. Only an explicit `false` enables live mode. Mock fixtures cover all core agents, including the BMI helper. They cannot assess clinical accuracy or reproduce patient personas. Unknown research-specific output schemas fail explicitly if no mock fixture exists.
 
 ```powershell
 .venv\Scripts\python -m pytest -q
