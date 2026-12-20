@@ -4,6 +4,8 @@ AdaptMind is a research app for structured clinical interviews. Choose a screeni
 
 **Start in mock mode.** You can try the full web interface without an API key, GPU, local language model, or Redis account. Mock answers are simulated. Use only fictional data, and have a qualified clinician review screening results.
 
+[Run locally](#quick-start-from-github) · [Restart an existing install](#start-the-app-again) · [Publish to GitHub](#publish-to-github)
+
 ## Quick start from GitHub
 
 You need internet access for the initial downloads. Once installed, the mock interview runs locally. If you already have the project set up, skip to [starting it again](#start-the-app-again).
@@ -100,6 +102,12 @@ Next time, open a terminal in the project folder and run just the server command
 
 Return to [http://127.0.0.1:8000](http://127.0.0.1:8000) and use the same local password.
 
+If your existing environment is named `venv` on macOS or Linux, run the command below from the project folder. The direct path also works when your shell reports `zsh: command not found: python`.
+
+```bash
+venv/bin/python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+```
+
 ### Common setup problems
 
 | What happened | What to check |
@@ -109,6 +117,24 @@ Return to [http://127.0.0.1:8000](http://127.0.0.1:8000) and use the same local 
 | The browser shows a 404 at `/` | Stop the server, run the frontend install and build commands in step 3, and restart from the project folder. Confirm that `frontend/dist/index.html` exists. |
 | The site won't open or port 8000 is busy | Check the server terminal. If the port is occupied, use `--port 8001` and open `http://127.0.0.1:8001`. |
 | Login fails | Use the password from your local `.env`. If it is missing, rerun the setup script and restart. The script preserves existing values. |
+
+## Publish to GitHub
+
+From the project folder, run `git status --short --branch` and `git remote -v`. This checkout already has Git history and an `origin`. If `origin` is the repository you intend to update and you have write access, commit your changes and run `git push origin main`.
+
+To publish a separate copy under your own account, create an empty repository such as `ADLCS` on GitHub. Leave GitHub's README, license and ignore-file options unchecked because the project already has those files. Review the tracked data, prompts and historical research outputs for redistribution permissions and private records before publishing, especially before making the repository public. Keep the existing license and research attribution. [GitHub's guide to uploading an existing repository](https://docs.github.com/en/migrations/importing-source-code/using-the-command-line-to-import-source-code/adding-locally-hosted-code-to-github)
+
+For the README and ignore-file changes, run the following from the project folder. Replace `YOUR-USERNAME` with your GitHub username.
+
+```bash
+git add README.md .gitignore
+git diff --cached --stat
+git commit -m "Document local setup and GitHub publishing"
+git remote add personal https://github.com/YOUR-USERNAME/ADLCS.git
+git push personal main
+```
+
+The `personal` remote keeps the existing `origin` available. GitHub displays this README on the repository page. The app runs locally using the quick start above.
 
 ## Optional live models
 

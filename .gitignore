@@ -33,6 +33,7 @@ build/
 reports/
 
 .venv/
+venv/
 env311/
 
 .private/
